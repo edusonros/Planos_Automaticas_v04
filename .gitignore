@@ -5,3 +5,6 @@
 *.suo
 *.cache
 *.log
+
+# Manuales locales (demasiado grandes para GitHub; conservar solo en disco)
+docs/manuales_solidedge/Solid Edge 2021 Black Book.pdf

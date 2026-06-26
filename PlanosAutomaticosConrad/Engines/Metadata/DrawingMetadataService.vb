@@ -456,25 +456,39 @@ Public NotInheritable Class DrawingMetadataService
 
         Try
             Dim data As New DrawingMetadataInput()
+            PopulateCommonTitleBlockFields(draftDoc, dftPath, data, logger, "DFT")
             PopulatePartListFieldsFromDocument(draftDoc, dftPath, data, logger, "DFT")
 
             Dim modelPath As String = TryGetPrimaryLinkedModelFullPath(draftDoc)
             Dim modelDoc As Object = TryFindOpenDocumentByPath(draftDoc, modelPath)
+            If modelDoc IsNot Nothing AndAlso Not String.IsNullOrWhiteSpace(modelPath) Then
+                Dim modelData As New DrawingMetadataInput()
+                PopulateCommonTitleBlockFields(modelDoc, modelPath, modelData, logger, "modelo")
+                PopulatePartListFieldsFromDocument(modelDoc, modelPath, modelData, logger, "modelo")
+                ApplySinglePartExplicitRules(modelPath, modelData, logger)
+                FillEmptyFieldsFromModel(data, modelData)
+            ElseIf Not String.IsNullOrWhiteSpace(modelPath) Then
+                ApplySinglePartExplicitRules(modelPath, data, logger)
+            End If
+
             EnrichPartListPhysicalFields(modelDoc, draftDoc, data, logger)
 
+            ApplyTitleBlockProperties(draftDoc, data, logger)
             ApplyPartListProperties(draftDoc, data, logger)
             If modelDoc IsNot Nothing Then
                 ApplyPartListProperties(modelDoc, data, logger)
             End If
 
             TryUpdatePartsLists(draftDoc, logger)
-            logger?.Log("[METADATA][PARTLIST][REFRESH][OK] L=" & If(data.LargoL, "") &
+            logger?.Log("[METADATA][REFRESH][OK] plano=" & If(data.Plano, "") &
+                        " pedido=" & If(data.Pedido, "") &
+                        " L=" & If(data.LargoL, "") &
                         " H=" & If(data.AltoH, "") &
                         " D=" & If(data.DatoD, "") &
                         " esp=" & If(data.Espesor, ""))
             Return True
         Catch ex As Exception
-            logger?.Warn("[METADATA][PARTLIST][REFRESH][FAIL] " & ex.Message)
+            logger?.Warn("[METADATA][REFRESH][FAIL] " & ex.Message)
             Return False
         End Try
     End Function

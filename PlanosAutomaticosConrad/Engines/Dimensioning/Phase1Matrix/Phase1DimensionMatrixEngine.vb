@@ -142,8 +142,9 @@ Namespace Phase1Dimensioning
 
         docResult.DimensionsColoredBlue = Phase1DimensionAcceptanceGate.ApplyBlueColorBatch(acceptedDimensions, _logger)
         Phase1ViewCorridorService.AdjustViewsForAcceptedDimensions(_activeViews, acceptedDimensions, _principalViewName, _logger)
-        ' CHECKPOINT phase1-cotas-2026-06-26: metadatos PART LIST + cajetin pendientes (Phase1DevelopmentCheckpoint.MetadataStable = False).
+        ' Tras acotar: PART LIST + cajetin (L/H/D desde cotas totales, espesor PSM). No alterar flujo de cotas anterior.
         DrawingMetadataService.TryRefreshPartListFromDraftDocument(draft, dftPath, _logger)
+        _logger.Log("[PHASE1][METADATA] " & Phase1DevelopmentCheckpoint.Summary)
         draft.Save()
         docResult.Saved = True
         docResult.Processed = True
