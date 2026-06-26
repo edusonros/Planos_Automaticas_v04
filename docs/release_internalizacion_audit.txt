@@ -1,0 +1,199 @@
+RELEASE INTERNALIZACION AUDIT
+Fecha: 2026-06-17
+Rama de trabajo: release-prep-exe
+Objetivo: reducir dependencias externas del proyecto y preparar una base mas limpia para una futura generacion del EXE, sin reescribir motores ni alterar la logica funcional principal.
+
+FASE 0. Estado de partida
+- Rama activa al iniciar esta fase: release-prep-exe
+- Se partio de una auditoria previa ya existente en:
+  docs\refactor_release_prep_audit.txt
+- Estado del repositorio detectado con `git status --short`:
+  existian cambios previos no relacionados unicamente con esta internalizacion.
+- Archivos modificados previamente detectados al inicio:
+  Planos_Automaticos_v03\PlanosAutomaticosConrad\Engines\Dimensioning\DimPatternRecommended\DimPatternRecommendedEngine.vb
+  Planos_Automaticos_v03\PlanosAutomaticosConrad\Engines\Dimensioning\DimPatternRecommended\DimensionStyleResolver.vb
+  Planos_Automaticos_v03\PlanosAutomaticosConrad\Engines\Dimensioning\DimensioningV2Engine.vb
+  Planos_Automaticos_v03\PlanosAutomaticosConrad\Form1.Designer.vb
+  Planos_Automaticos_v03\PlanosAutomaticosConrad\Form1.vb
+  Planos_Automaticos_v03\PlanosAutomaticosConrad\PlanosAutomaticosConrad.vbproj
+  test_outputs\par\1196.8985.S05.002 Chapa junta doble labio conducida 43º.dft
+  test_outputs\psm1\1196.8985.S03.003.001 Chapa Bandeja Sup Final 28º.dft
+- Archivos/carpetas nuevas previas detectadas al inicio:
+  Assets\
+  Core\
+  Engines\
+  Models\
+  UI\
+  config\
+  docs\
+  plantillas\
+  Nuevo motro de acotacion\
+  varios recursos graficos/documentales en raiz
+- Conclusión:
+  si, existian cambios previos ajenos o mixtos antes de esta fase. No se han borrado ni revertido.
+
+1. Archivos .vb externos detectados en el .vbproj
+- Procedencia `Nuevo motro de acotacion\CleanDimensioning`:
+  CleanDimensioningModels.vb
+  CleanDimensioningReportWriter.vb
+  CleanDimensioningSdkStudy.vb
+  CleanDimensioningEngineV1.vb
+- Procedencia `C:\RECUPERACION_MOTOR_SE\motor-de-colocacion-de-vistas-solidedge\Services\Dimensioning\...`:
+  AutoDimPostProcessor.vb
+  DimPatternModels.vb
+- Procedencia `C:\Users\eduso\source\repos\EspiraConrad_Automatizacion\...`:
+  UiAssets.vb
+  SolidEdgePreviewForm.vb
+  EspiraCalculator.vb
+  MainForm.vb
+  MainForm.Designer.vb
+  Models\EspiraInput.vb
+  Services\LogService.vb
+  Services\SolidEdgeBootstrapService.vb
+  Services\EspiraModelService.vb
+  Services\EspiraCorteService.vb
+  Services\DevelopmentMeasurementService.vb
+  Services\VariableService.vb
+  Services\DraftLinkService.vb
+  Utils\OleMessageFilter.vb
+
+2. Archivos .vb copiados dentro del repositorio
+- Copiados a `Planos_Automaticos_v03\PlanosAutomaticosConrad\Engines\Dimensioning\CleanDimensioning\`:
+  CleanDimensioningModels.vb
+  CleanDimensioningReportWriter.vb
+  CleanDimensioningSdkStudy.vb
+  CleanDimensioningEngineV1.vb
+- Copiados a `Planos_Automaticos_v03\PlanosAutomaticosConrad\Engines\Dimensioning\DimPatternRecommended\Reference\`:
+  AutoDimPostProcessor.vb
+  DimPatternModels.vb
+- Copiados a `Planos_Automaticos_v03\PlanosAutomaticosConrad\Engines\Espira\` y subcarpetas:
+  UiAssets.vb
+  SolidEdgePreviewForm.vb
+  EspiraCalculator.vb
+  MainForm.vb
+  MainForm.Designer.vb
+  Models\EspiraInput.vb
+  Services\LogService.vb
+  Services\SolidEdgeBootstrapService.vb
+  Services\EspiraModelService.vb
+  Services\EspiraCorteService.vb
+  Services\DevelopmentMeasurementService.vb
+  Services\VariableService.vb
+  Services\DraftLinkService.vb
+  Utils\OleMessageFilter.vb
+
+3. Cambios realizados en el .vbproj
+- Se sustituyeron referencias `Compile Include="C:\..."` por rutas internas relativas dentro del repositorio.
+- El `.vbproj` deja de depender de rutas absolutas externas para compilar esos `.vb`.
+- Se mantuvo intacto el esquema general del proyecto WinForms y no se renombraron formularios ni motores.
+- Se añadio `Core\AppPaths.vb` como archivo compilable.
+- Se añadieron plantillas locales como `Content` con `CopyToOutputDirectory=PreserveNewest` cuando existian en disco:
+  ..\..\plantillas\Conrad\A2 Plantilla.dft
+  ..\..\plantillas\Conrad\A3 Plantilla.dft
+  ..\..\plantillas\Conrad\A4 Plantilla.dft
+  ..\..\plantillas\Conrad\DXF_LIMPIO.dft
+- Se mantuvieron como `Content` los assets de interfaz ya auditados:
+  ..\..\Assets\Metadata\partlist_reference.jpg
+  ..\..\Assets\Metadata\titleblock_reference.jpg
+  ..\..\Assets\Welcome\ChatGPT Image 13 jun 2026, 15_50_08.png
+
+4. Rutas absolutas eliminadas del .vbproj
+- Resultado:
+  las rutas absolutas externas a codigo `.vb` han sido eliminadas del archivo de proyecto.
+- Verificacion:
+  la busqueda de `C:\` y `C:/` dentro de `PlanosAutomaticosConrad.vbproj` ya no arroja dependencias de compilacion externas.
+
+5. Rutas absolutas que siguen existiendo en codigo
+5.1. Mantenidas de forma intencionada o como fallback controlado
+- `Infrastructure\AppDefaults.vb`
+  `C:\Program Files\Siemens\Solid Edge 2026\Template\Conrad\`
+  Estado:
+  mantenida como ruta de fallback, pero ahora con resolucion local primero mediante `AppPaths.ResolveLocalTemplate(...)`.
+
+5.2. Pendientes de revision manual
+- `Engines\Espira\Services\EspiraCorteService.vb`
+  `C:\Program Files\Siemens\Solid Edge 2026\Template\Conrad\ESPIRA\Espira_corte.par`
+- `Engines\Espira\MainForm.vb`
+  `C:\Program Files\Siemens\Solid Edge 2026\Template\Conrad\ESPIRA\Espira.par`
+  `C:\Program Files\Siemens\Solid Edge 2026\Template\Conrad\ESPIRA\Espira.dft`
+  `C:\Program Files\Siemens\Solid Edge 2026\Template\Conrad\DXF_LIMPIO.dft`
+  `C:\Users\eduso\Downloads\PROCESO DE CREACIÓN DE PLANO DE FABRICACIÓN DE ESPIRA PARA TALLER  CONRAD.pdf`
+- `Engines\Dimensioning\DimensionAnchorPointLabEngine.vb`
+  `C:\CONRAD\motor-de-colocacion-de-vistas-solidedge\docs\SDK_HTML`
+- Clasificacion:
+  son pendientes de revision manual antes de una distribucion totalmente portable.
+
+6. Plantillas DFT copiadas localmente
+- Copiadas desde `C:\Program Files\Siemens\Solid Edge 2026\Template\Conrad\` a:
+  `plantillas\Conrad\A2 Plantilla.dft`
+  `plantillas\Conrad\A3 Plantilla.dft`
+  `plantillas\Conrad\A4 Plantilla.dft`
+  `plantillas\Conrad\DXF_LIMPIO.dft`
+
+7. Plantillas esperadas pero no encontradas
+- No se localizo en Program Files:
+  `A1 Plantilla.dft`
+- Estado:
+  pendiente si de verdad es necesaria para la release.
+
+8. Cambios funcionales controlados en rutas
+- Archivo creado/ajustado:
+  `Planos_Automaticos_v03\PlanosAutomaticosConrad\Core\AppPaths.vb`
+- Finalidad:
+  centralizar resolucion de rutas relativas desde `Application.StartupPath`.
+- Archivo modificado:
+  `Planos_Automaticos_v03\PlanosAutomaticosConrad\Infrastructure\AppDefaults.vb`
+- Cambio aplicado:
+  ahora intenta resolver primero la plantilla local en `plantillas\Conrad\...`
+  y solo si no existe, usa la ruta clasica de Program Files como fallback.
+- Alcance:
+  no se cambia la logica de dimensionado, vistas, laser, PDF/DXF ni COM.
+
+9. Resultado de compilacion Debug AnyCPU
+- Herramienta usada:
+  MSBuild
+- Configuracion:
+  Debug | AnyCPU
+- Resultado:
+  compila correctamente
+- Errores:
+  0
+- Advertencias:
+  1 advertencia en `Engines\Espira\MainForm.vb` sobre un `Imports EspiraConrad_Automatizacion.Services` sin miembros publicos visibles.
+
+10. Resultado de compilacion Release x64
+- Herramienta usada:
+  MSBuild
+- Configuracion:
+  Release | x64
+- Resultado:
+  compila correctamente
+- Errores:
+  0
+- Advertencias:
+  1 advertencia, la misma del punto anterior.
+
+11. Riesgos pendientes antes de generar EXE final
+- Riesgo medio:
+  aun quedan rutas absolutas en codigo del modulo Espira y en herramientas auxiliares de laboratorio.
+- Riesgo medio:
+  `A1 Plantilla.dft` no esta disponible en la copia local preparada.
+- Riesgo medio:
+  los `.dft` locales ya viajan con la compilacion, pero actualmente se copian al output sin una subcarpeta `plantillas\Conrad`; funcionalmente no bloquea, pero conviene decidir la estructura final de distribucion.
+- Riesgo bajo:
+  existe worktree previo con cambios mezclados; antes de empaquetado final conviene revisar que todo lo que vaya al EXE sea realmente intencional.
+
+12. Siguiente paso recomendado
+- Validar si el modulo Espira tambien debe internalizar sus rutas de plantillas y PDF de ayuda.
+- Decidir si `A1 Plantilla.dft` es obligatoria o se puede dejar fuera de esta release.
+- Decidir si en la salida final del EXE conviene preservar carpeta `plantillas\Conrad` en vez de copiar los `.dft` al directorio raiz de `bin`.
+- Si esas decisiones son aceptables, el siguiente paso ya puede ser una preparacion de empaquetado Release limpia, sin tocar motores.
+
+Resumen ejecutivo
+- El proyecto ya no depende del `.vbproj` para compilar contra archivos `.vb` externos por ruta absoluta.
+- Se han internalizado dentro del repo los archivos fuente externos detectados.
+- Se ha preparado una base local para plantillas Conrad con fallback compatible.
+- El proyecto compila en Debug AnyCPU y Release x64.
+- No se ha hecho commit.
+- No se han borrado archivos.
+- No se ha cambiado la logica funcional principal.

@@ -1,0 +1,195 @@
+RELEASE PREP AUDIT
+Fecha: 2026-06-17
+Rama de trabajo: release-prep-exe
+Objetivo: preparar estructura limpia para futura distribucion sin alterar la logica actual.
+
+1. Estado inicial revisado
+- Comando ejecutado: git status --short
+- Observacion importante: el repositorio ya tenia cambios previos sin consolidar en motores de dimensionado, Form1, Form1.Designer, vbproj y algunos DFT de test.
+- Esta auditoria se ha hecho sin borrar nada y sin intentar limpiar esos cambios previos.
+
+2. Archivos movidos
+- Ninguno.
+- Decision deliberada: no mover archivos compilados/enlazados mientras existan riesgos de romper el .vbproj, WinForms Designer o namespaces.
+
+3. Archivos no movidos y motivo
+- Planos_Automaticos_v03\PlanosAutomaticosConrad\Form1.vb
+  Motivo: formulario principal WinForms; moverlo puede afectar referencias, eventos y relacion con Designer.
+- Planos_Automaticos_v03\PlanosAutomaticosConrad\Form1.Designer.vb
+  Motivo: no tocar Designer salvo necesidad justificada. Se ha dejado intacto.
+- Nuevo motro de acotacion\CleanDimensioning\*.vb
+  Motivo: actualmente el .vbproj los compila mediante rutas absolutas enlazadas. Moverlos sin rehacer esas referencias puede romper compilacion.
+- C:\RECUPERACION_MOTOR_SE\...\AutoDimPostProcessor.vb
+- C:\RECUPERACION_MOTOR_SE\...\DimPatternModels.vb
+  Motivo: codigo externo enlazado desde .vbproj. Pendiente de internalizacion controlada.
+- C:\Users\eduso\source\repos\EspiraConrad_Automatizacion\...
+  Motivo: codigo externo enlazado desde .vbproj. Pendiente de internalizacion controlada.
+- Imagenes sueltas en la raiz del repo:
+  Cajetin.jpg, cajetin.png, imagen metadatos.jpg, Pantalla_01.png, Part_List.jpg, part_list.png, Todo el asm.jpg, pantallita de pesentacion.jpg
+  Motivo: no se ha detectado uso directo en ejecucion actual. Se dejan como material visual/documental pendiente de clasificacion manual.
+- Motores funcionales existentes (DIMCORE, DIMPATTERN, vistas, laser, PDF/DXF, COM)
+  Motivo: no tocar logica funcional por requisito.
+
+4. Estructura preparada/creada
+- Carpetas raiz aseguradas:
+  UI
+  Core
+  Engines
+  Models
+  Assets
+  plantillas
+  config
+  docs
+  logs
+- Para las carpetas nuevas vacias se han creado placeholders:
+  UI\.gitkeep
+  Core\.gitkeep
+  Engines\.gitkeep
+  Models\.gitkeep
+  plantillas\.gitkeep
+  config\.gitkeep
+
+5. Cambios realizados ahora
+- Creada clase compilable:
+  Planos_Automaticos_v03\PlanosAutomaticosConrad\Core\AppPaths.vb
+- Objetivo de AppPaths:
+  centralizar rutas relativas a partir de Application.StartupPath/WorkspaceRoot
+  resolver Assets\Metadata
+  resolver Assets\Welcome
+  dejar preparados docs/logs/config/plantillas
+- Cambio seguro aplicado en Form1.vb:
+  ResolveMetadataAssetPath() ahora usa AppPaths.ResolveMetadataAsset()
+  ResolveWelcomeAssetPath() ahora usa AppPaths.ResolveWelcomeAsset()
+- No se han cambiado botones, nombres de formularios ni logica de motores.
+
+6. Rutas absolutas encontradas
+
+6.1. Corregibles ahora
+- Form1.vb
+  C:\CONRAD\Planos_Automaticos_v03
+  Uso anterior: fallback absoluto para assets de Metadata y Welcome.
+  Estado: corregido ahora mediante AppPaths.
+
+6.2. Pendientes de revision manual
+- PlanosAutomaticosConrad.vbproj
+  C:\CONRAD\Planos_Automaticos_v03\Nuevo motro de acotacion\CleanDimensioning\*.vb
+  C:\RECUPERACION_MOTOR_SE\...\AutoDimPostProcessor.vb
+  C:\RECUPERACION_MOTOR_SE\...\DimPatternModels.vb
+  C:\Users\eduso\source\repos\EspiraConrad_Automatizacion\...
+  Motivo: son referencias de compilacion externas. Hay que decidir si:
+  1) se copian dentro del repo y se relinkean con rutas relativas
+  2) se mantienen como dependencia de desarrollo
+  3) se separan en un submodulo o paquete interno
+- Infrastructure\AppDefaults.vb
+  C:\Program Files\Siemens\Solid Edge 2026\Template\Conrad\
+  Motivo: depende de instalacion local de Solid Edge. No debe tocarse a ciegas.
+- Engines\Dimensioning\DimensionAnchorPointLabEngine.vb
+  C:\CONRAD\motor-de-colocacion-de-vistas-solidedge\docs\SDK_HTML
+  Motivo: ruta auxiliar de laboratorio/SDK. No critica para release basica, pero debe clasificarse.
+
+6.3. Rutas de documentacion/logs que no afectan ejecucion principal
+- test_outputs\*.dft
+  Son salidas/pruebas; no son dependencias de arranque del EXE.
+- build_tmp, .codex_build, backup_pre_rework..., bin, obj
+  Son artefactos de compilacion, pruebas o respaldo.
+
+7. Imagenes detectadas
+
+7.1. Usadas por la interfaz actual
+- Assets\Metadata\titleblock_reference.jpg
+- Assets\Metadata\partlist_reference.jpg
+- Assets\Welcome\ChatGPT Image 13 jun 2026, 15_50_08.png
+
+7.2. Detectadas en Assets pero no referenciadas directamente en el flujo actual revisado
+- Assets\Welcome\ChatGPT Image 11 jun 2026, 19_49_37.png
+- Assets\Welcome\conrad_logo.jpg
+- Assets\Welcome\Presenta_01.png
+- Assets\Welcome\welcome_hero.jpg
+- Assets\Welcome\README.txt
+
+7.3. API de imagen detectada en codigo
+- Form1.vb: New Bitmap(loadedImage)
+- Form1.vb: New Bitmap(...) placeholder
+- No se han detectado Image.FromFile directos.
+- No se han detectado ImageLocation.
+- No se han detectado New Icon en los archivos revisados.
+
+7.4. Migracion a My.Resources
+- Preparacion realizada: auditada.
+- Migracion ejecutada: no.
+- Motivo:
+  las imagenes de Metadata y Welcome actualmente funcionan bien como archivos externos y son faciles de sustituir sin recompilar.
+  Pasarlas a My.Resources es posible, pero conviene decidir primero si deben ser personalizables por el usuario final.
+
+8. Plantillas y archivos auxiliares detectados
+
+8.1. Plantillas/referencias usadas por ejecucion actual
+- Assets\Metadata\titleblock_reference.jpg
+- Assets\Metadata\partlist_reference.jpg
+- Assets\Welcome\ChatGPT Image 13 jun 2026, 15_50_08.png
+
+8.2. Plantillas de Solid Edge configuradas por codigo
+- AppDefaults.DefaultA3Template -> C:\Program Files\Siemens\Solid Edge 2026\Template\Conrad\A3 Plantilla.dft
+- AppDefaults.DefaultA4Template -> C:\Program Files\Siemens\Solid Edge 2026\Template\Conrad\A4 Plantilla.dft
+- AppDefaults.DefaultA2Template -> C:\Program Files\Siemens\Solid Edge 2026\Template\Conrad\A2 Plantilla.dft
+- AppDefaults.DefaultA1Template -> C:\Program Files\Siemens\Solid Edge 2026\Template\Conrad\A1 Plantilla.dft
+- AppDefaults.DefaultCleanTemplate -> C:\Program Files\Siemens\Solid Edge 2026\Template\Conrad\DXF_LIMPIO.dft
+- Estado: no copiadas al output. Pendiente de decision funcional/legal/operativa.
+
+8.3. Archivos locales encontrados con extensiones relevantes
+- test_outputs\par\*.dft
+- test_outputs\psm1\*.dft
+- test_outputs\psm2\*.dft
+- Assets\Welcome\README.txt
+- No se han detectado en el repo activo archivos .json/.csv/.xml de configuracion funcional imprescindibles para el arranque del EXE.
+
+9. Cambios realizados en el .vbproj
+- Añadido:
+  Core\AppPaths.vb como Compile
+- Añadido:
+  Folder Include="Core\"
+- Añadidos como Content con CopyToOutputDirectory=PreserveNewest:
+  ..\..\Assets\Metadata\partlist_reference.jpg
+  ..\..\Assets\Metadata\titleblock_reference.jpg
+  ..\..\Assets\Welcome\ChatGPT Image 13 jun 2026, 15_50_08.png
+- No se han tocado referencias COM.
+- No se han cambiado motores ni formularios enlazados.
+
+10. Riesgos detectados
+- Riesgo alto:
+  el proyecto sigue dependiendo de varios archivos .vb externos al repo via rutas absolutas en el .vbproj.
+- Riesgo alto:
+  las plantillas .dft principales siguen dependiendo de la instalacion local de Solid Edge en Program Files.
+- Riesgo medio:
+  existe worktree sucio previo; antes de una release formal conviene separar claramente los cambios funcionales de los de empaquetado.
+- Riesgo medio:
+  hay imagenes/documentos sueltos en la raiz sin clasificacion clara.
+- Riesgo bajo:
+  las imagenes usadas por UI ya pueden viajar con el EXE gracias a Content + PreserveNewest.
+
+11. Compilacion
+- Estado final: compila correctamente.
+- Metodo usado: MSBuild Debug AnyCPU con ruta de obj temporal.
+- Resultado:
+  0 errores
+  1 advertencia preexistente relacionada con EspiraConrad_Automatizacion.Services en codigo externo enlazado.
+
+12. Siguiente paso recomendado para generar el EXE
+- Paso 1:
+  decidir si los archivos externos enlazados en el .vbproj deben internalizarse dentro del repo.
+- Paso 2:
+  decidir si las plantillas .dft deben seguir viniendo de Program Files o si habra una carpeta local plantillas para distribucion controlada.
+- Paso 3:
+  clasificar las imagenes/documentos sueltos de la raiz y mover solo las que tengan destino claro.
+- Paso 4:
+  preparar una configuracion Release controlada y compilar sin tocar aun la logica de motores.
+- Paso 5:
+  solo despues de eso, generar el EXE de distribucion.
+
+Resumen ejecutivo
+- Se ha creado la rama release-prep-exe.
+- No se han movido motores ni archivos sensibles.
+- Se ha preparado estructura limpia de carpetas.
+- Se ha centralizado la resolucion relativa de assets en AppPaths.
+- Se ha preparado el .vbproj para copiar los assets de UI realmente usados.
+- El proyecto sigue funcionando y compila.

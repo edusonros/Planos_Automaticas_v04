@@ -1,0 +1,9 @@
+<Solution>
+  <Configurations>
+    <Platform Name="Any CPU" />
+    <Platform Name="x64" />
+  </Configurations>
+  <Project Path="PlanosAutomaticosConrad/PlanosAutomaticosConrad.vbproj" Id="b6abed59-70e8-4f77-b178-06278dd24353">
+    <Platform Solution="*|x64" Project="x64" />
+  </Project>
+</Solution>
