@@ -67,6 +67,7 @@ Public NotInheritable Class DrawingMetadataService
 
         Dim session As New SolidEdgeSession(logger)
         Dim draftDoc As Object = Nothing
+        Dim modelDoc As Object = Nothing
 
         Try
             OleMessageFilter.Register()
@@ -76,23 +77,91 @@ Public NotInheritable Class DrawingMetadataService
             draftDoc = CallByName(CallByName(session.ApplicationObject, "Documents", CallType.Get), "Open", CallType.Method, dftPath)
             logger.Log("[METADATA][DFT][OPEN][OK]")
 
+            Dim linkedModelPath As String = TryGetPrimaryLinkedModelFullPath(draftDoc)
+            If String.IsNullOrWhiteSpace(linkedModelPath) Then linkedModelPath = TryInferModelPathBesideDft(dftPath)
+            data.LinkedModelPath = linkedModelPath
+
+            modelDoc = TryOpenLinkedModelDocument(draftDoc, linkedModelPath, logger)
+
             PopulateCommonTitleBlockFields(draftDoc, dftPath, data, logger, "DFT")
             PopulatePartListFieldsFromDocument(draftDoc, dftPath, data, logger, "DFT")
-            EnrichPartListPhysicalFields(Nothing, draftDoc, data, logger)
+            OverlayDraftPartListCustomKeys(draftDoc, data, logger)
+            EnrichPartListPhysicalFields(modelDoc, draftDoc, data, logger)
 
-            Dim linkedModelPath As String = TryGetPrimaryLinkedModelFullPath(draftDoc)
-            data.LinkedModelPath = linkedModelPath
-            If Not String.IsNullOrWhiteSpace(linkedModelPath) AndAlso File.Exists(linkedModelPath) Then
-                Dim linkedData As DrawingMetadataInput = Nothing
-                If TryLoadMetadataFromModelFile(linkedModelPath, showSe, logger, linkedData) AndAlso linkedData IsNot Nothing Then
-                    FillEmptyFieldsFromModel(data, linkedData)
-                End If
+            If modelDoc IsNot Nothing AndAlso Not String.IsNullOrWhiteSpace(linkedModelPath) Then
+                Dim modelData As New DrawingMetadataInput()
+                PopulateCommonTitleBlockFields(modelDoc, linkedModelPath, modelData, logger, "modelo")
+                PopulatePartListFieldsFromDocument(modelDoc, linkedModelPath, modelData, logger, "modelo")
+                ApplySinglePartExplicitRules(linkedModelPath, modelData, logger)
+                FillEmptyFieldsFromModel(data, modelData)
             End If
 
             Return True
         Catch ex As Exception
             logger.Error("[METADATA][DFT][FAIL] " & ex.Message)
             Return False
+        Finally
+            TryCloseDocument(modelDoc, False, logger)
+            TryCloseDocument(draftDoc, False, logger)
+            session.Disconnect()
+            Try
+                OleMessageFilter.Revoke()
+            Catch
+            End Try
+        End Try
+    End Function
+
+    ''' <summary>Busca .par/.psm/.asm con el mismo nombre que el DFT en la misma carpeta.</summary>
+    Public Shared Function TryInferModelPathBesideDft(dftPath As String) As String
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then Return String.Empty
+        If Not String.Equals(Path.GetExtension(dftPath), ".dft", StringComparison.OrdinalIgnoreCase) Then Return String.Empty
+
+        Dim folder As String = Path.GetDirectoryName(dftPath)
+        Dim baseName As String = Path.GetFileNameWithoutExtension(dftPath)
+        If String.IsNullOrWhiteSpace(folder) OrElse String.IsNullOrWhiteSpace(baseName) Then Return String.Empty
+
+        For Each extension In New String() {".par", ".psm", ".asm"}
+            Dim candidate As String = Path.Combine(folder, baseName & extension)
+            If File.Exists(candidate) Then Return candidate
+        Next
+
+        Return String.Empty
+    End Function
+
+    ''' <summary>Resuelve el modelo para metadatos: preferido, colindante al DFT o enlace COM del DFT.</summary>
+    Public Shared Function TryResolveModelPathForMetadata(dftPath As String,
+                                                          preferredModelPath As String,
+                                                          showSe As Boolean,
+                                                          logger As AppLogger) As String
+        If Not String.IsNullOrWhiteSpace(preferredModelPath) AndAlso File.Exists(preferredModelPath) Then
+            Dim ext As String = Path.GetExtension(preferredModelPath).ToLowerInvariant()
+            If ext = ".par" OrElse ext = ".psm" OrElse ext = ".asm" Then
+                Return preferredModelPath.Trim()
+            End If
+        End If
+
+        Dim beside As String = TryInferModelPathBesideDft(dftPath)
+        If Not String.IsNullOrWhiteSpace(beside) Then
+            logger?.Log("[METADATA][MODEL][RESOLVE] Colindante al DFT: " & beside)
+            Return beside
+        End If
+
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then Return String.Empty
+
+        Dim session As New SolidEdgeSession(logger)
+        Dim draftDoc As Object = Nothing
+        Try
+            OleMessageFilter.Register()
+            If Not session.Connect(showSe) Then Return String.Empty
+
+            draftDoc = CallByName(CallByName(session.ApplicationObject, "Documents", CallType.Get), "Open", CallType.Method, dftPath)
+            Dim linked As String = TryGetPrimaryLinkedModelFullPath(draftDoc)
+            If Not String.IsNullOrWhiteSpace(linked) AndAlso File.Exists(linked) Then
+                logger?.Log("[METADATA][MODEL][RESOLVE] Enlace DFT: " & linked)
+                Return linked.Trim()
+            End If
+        Catch ex As Exception
+            logger?.Warn("[METADATA][MODEL][RESOLVE][WARN] " & ex.Message)
         Finally
             TryCloseDocument(draftDoc, False, logger)
             session.Disconnect()
@@ -101,6 +170,8 @@ Public NotInheritable Class DrawingMetadataService
             Catch
             End Try
         End Try
+
+        Return String.Empty
     End Function
 
     Public Shared Function ApplyMetadataToDraftAndLinkedModel(dftPath As String,
@@ -121,10 +192,10 @@ Public NotInheritable Class DrawingMetadataService
             draftDoc = CallByName(CallByName(session.ApplicationObject, "Documents", CallType.Get), "Open", CallType.Method, dftPath)
             logger.Log("[METADATA][APPLY][DFT_OPEN][OK] " & dftPath)
 
-            Dim modelPath As String = TryGetPrimaryLinkedModelFullPath(draftDoc)
-            If String.IsNullOrWhiteSpace(modelPath) Then modelPath = fallbackModelPath
-
-            If Not String.IsNullOrWhiteSpace(modelPath) AndAlso File.Exists(modelPath) Then
+            Dim modelPath As String = ResolveModelPathForMetadataApply(draftDoc, dftPath, fallbackModelPath, logger)
+            metadata.LinkedModelPath = modelPath
+            modelDoc = TryOpenLinkedModelDocument(draftDoc, modelPath, logger)
+            If modelDoc Is Nothing AndAlso Not String.IsNullOrWhiteSpace(modelPath) AndAlso File.Exists(modelPath) Then
                 Try
                     modelDoc = CallByName(CallByName(session.ApplicationObject, "Documents", CallType.Get), "Open", CallType.Method, modelPath)
                     logger.Log("[METADATA][APPLY][MODEL_OPEN][OK] " & modelPath)
@@ -134,13 +205,44 @@ Public NotInheritable Class DrawingMetadataService
                 End Try
             End If
 
+            SolidEdgeMetadataPropertyHelper.NormalizeMetadataPlaceholders(metadata)
+            Dim uiEspesor As String = String.Empty
+            Dim preserveUiEspesor As Boolean = metadata.EspesorIsManual
+            If preserveUiEspesor AndAlso Not SolidEdgeMetadataPropertyHelper.IsMetadataPlaceholder(metadata.Espesor) Then
+                uiEspesor = NormalizeThicknessDisplay(metadata.Espesor)
+            End If
+
+            EnrichPartListPhysicalFields(modelDoc, draftDoc, metadata, logger)
+
+            If preserveUiEspesor AndAlso Not String.IsNullOrWhiteSpace(uiEspesor) Then
+                metadata.Espesor = uiEspesor
+                metadata.EspesorSource = "manual"
+                logger.Log("[METADATA][ESPESOR][MANUAL] " & uiEspesor)
+            End If
+            If Not String.IsNullOrWhiteSpace(metadata.LargoL) OrElse Not String.IsNullOrWhiteSpace(metadata.AltoH) OrElse Not String.IsNullOrWhiteSpace(metadata.DatoD) Then
+                logger.Log("[METADATA][APPLY][LHD] L=" & If(metadata.LargoL, "") &
+                           " H=" & If(metadata.AltoH, "") &
+                           " D=" & If(metadata.DatoD, "") &
+                           " src=" & If(metadata.LHDSource, ""))
+            End If
+
             ApplyTitleBlockProperties(draftDoc, metadata, logger)
             ApplyPartListProperties(draftDoc, metadata, logger)
 
             If modelDoc IsNot Nothing Then
-                ApplyModelProperties(modelDoc, metadata, logger)
+                ApplyPartListProperties(modelDoc, metadata, logger)
+                ApplyTitleBlockProperties(modelDoc, metadata, logger)
+                SolidEdgeMetadataPropertyHelper.ApplyPartListSummaryOnModel(modelDoc, metadata, logger)
+            End If
+
+            If modelDoc IsNot Nothing Then
+                Dim propTextWrites As Integer = PartsListPropertyTextWriter.ApplyAllPartsListsOnDraft(modelDoc, draftDoc, metadata, logger)
+                logger.Log("[METADATA][APPLY][PROP_TEXT] escritas=" & propTextWrites.ToString(CultureInfo.InvariantCulture))
+                TryMirrorEspesorOnMechanicalModel(modelDoc, metadata.Espesor, logger)
                 TrySaveDocument(modelDoc, logger)
             End If
+
+            FinalizePartListDisplay(draftDoc, metadata, logger)
 
             TrySaveDocument(draftDoc, logger)
             TryActivateDocument(draftDoc, logger)
@@ -218,40 +320,23 @@ Public NotInheritable Class DrawingMetadataService
                                                       data As DrawingMetadataInput,
                                                       logger As AppLogger,
                                                       sourceTag As String)
-        data.Cliente = FirstNonEmpty(
+        data.Cliente = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("Cliente", FirstNonEmpty(
+            SolidEdgeMetadataPropertyHelper.TryGetSummaryInfoField(doc, "Company"),
             GetDocumentProperty(doc, "DocumentSummaryInformation", {"Company", "Empresa"}),
-            GetDocumentProperty(doc, "Custom", {"Cliente", "Client", "Empresa"}))
+            GetDocumentProperty(doc, "Custom", {"Cliente", "Client", "Empresa"})))
         data.ClienteSource = If(String.IsNullOrWhiteSpace(data.Cliente), "vacío", sourceTag)
 
-        data.Proyecto = FirstNonEmpty(
-            GetDocumentProperty(doc, "ProjectInformation", {"Project Name", "Project", "Nombre de proyecto"}),
-            GetDocumentProperty(doc, "Custom", {"Proyecto", "PROYECTO"}))
+        data.Proyecto = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("Proyecto", FirstNonEmpty(
+            SolidEdgeMetadataPropertyHelper.TryGetSummaryInfoField(doc, "ProjectName"),
+            GetDocumentProperty(doc, "ProjectInformation", {"Project Name", "Nombre de proyecto", "Project"}),
+            GetDocumentProperty(doc, "Custom", {"Proyecto", "PROYECTO", "proy"})))
         data.ProyectoSource = If(String.IsNullOrWhiteSpace(data.Proyecto), "vacío", sourceTag)
 
-        data.Pedido = FirstNonEmpty(
-            GetDocumentProperty(doc, "Custom", {
-                "Pedido", "PEDIDO", "Order", "ORDER", "Purchase Order", "PurchaseOrder",
-                "NumeroPedido", "Número de pedido", "Numero de pedido",
-                "Nº pedido", "No pedido", "No. pedido", "N.º pedido",
-                "RefPedido", "REF_PEDIDO", "Ref. pedido", "PedidoCliente",
-                "OC", "Orden de compra", "OrdenCompra"}))
-        If String.IsNullOrWhiteSpace(data.Pedido) Then
-            data.Pedido = FirstNonEmpty(
-                GetDocumentProperty(doc, "ProjectInformation", {"Stock Number", "Número de existencias"}))
-            If Not String.IsNullOrWhiteSpace(data.Pedido) Then
-                data.PedidoSource = sourceTag & " (Stock Number)"
-            End If
-        End If
-        If String.IsNullOrWhiteSpace(data.Pedido) Then
-            data.Pedido = InferPedidoFromPath(sourcePath, logger)
-            data.PedidoSource = If(String.IsNullOrWhiteSpace(data.Pedido), "vacío", "Inferido (carpeta o nombre de archivo)")
-        ElseIf String.IsNullOrWhiteSpace(data.PedidoSource) Then
-            data.PedidoSource = sourceTag
-        End If
+        ResolvePedidoFromDocument(doc, sourcePath, logger, data, inferFromPath:=True)
 
-        data.Plano = FirstNonEmpty(
+        data.Plano = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("Plano", FirstNonEmpty(
             GetDocumentProperty(doc, "ProjectInformation", {"Document Number", "Número de documento", "Part Number", "Número de pieza"}),
-            GetDocumentProperty(doc, "Custom", {"Plano", "CODIGO", "Codigo", "Numero de plano", "Número de plano"}))
+            GetDocumentProperty(doc, "Custom", {"Plano", "plan", "CODIGO", "Codigo", "Numero de plano", "Número de plano"})))
         If String.IsNullOrWhiteSpace(data.Plano) Then
             data.Plano = InferPlanoFromFileName(sourcePath)
             data.PlanoSource = If(String.IsNullOrWhiteSpace(data.Plano), "vacío", "calculado (nombre fichero)")
@@ -259,9 +344,10 @@ Public NotInheritable Class DrawingMetadataService
             data.PlanoSource = sourceTag
         End If
 
-        data.Titulo = FirstNonEmpty(
-            GetDocumentProperty(doc, "SummaryInformation", {"Subject", "Title", "Document Title", "Título", "Titulo"}),
-            GetDocumentProperty(doc, "Custom", {"Titulo", "Título"}))
+        ' CADEBRO: Título Summary = denominación/obra; Asunto = pedido (no mezclar).
+        data.Titulo = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("Titulo", FirstNonEmpty(
+            GetDocumentProperty(doc, "SummaryInformation", {"Title", "Document Title", "Título", "Titulo"}),
+            GetDocumentProperty(doc, "Custom", {"Titulo", "Título", "Denominacion", "Denominación", "nom"})))
         data.TituloSource = If(String.IsNullOrWhiteSpace(data.Titulo), "vacío", sourceTag)
 
         data.Revision = FirstNonEmpty(
@@ -302,10 +388,14 @@ Public NotInheritable Class DrawingMetadataService
         data.NombreArchivo = FirstNonEmpty(GetDocumentProperty(doc, "Custom", {"NombreArchivo", "FileName"}), Path.GetFileName(sourcePath))
         data.NombreArchivoSource = If(String.IsNullOrWhiteSpace(data.NombreArchivo), "vacío", "calculado (nombre fichero)")
 
-        Dim denominacionCustom As String = GetDocumentProperty(doc, "Custom", {"Denominacion", "Denominación"})
+        Dim denominacionCustom As String = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("Denominacion",
+            GetDocumentProperty(doc, "Custom", {"Denominacion", "Denominación"}))
         If Not String.IsNullOrWhiteSpace(denominacionCustom) Then
             data.Denominacion = denominacionCustom
             data.DenominacionSource = sourceTag
+        ElseIf Not String.IsNullOrWhiteSpace(data.Titulo) Then
+            data.Denominacion = data.Titulo
+            data.DenominacionSource = sourceTag & " (Título cajetín)"
         Else
             data.Denominacion = InferDenominacionListaFromFileName(sourcePath)
             data.DenominacionSource = If(String.IsNullOrWhiteSpace(data.Denominacion), "vacío", "calculado (nombre fichero)")
@@ -317,10 +407,16 @@ Public NotInheritable Class DrawingMetadataService
             GetDocumentProperty(doc, "Custom", {"Material"}))
         data.MaterialSource = If(String.IsNullOrWhiteSpace(data.Material), "vacío", sourceTag)
 
-        data.Espesor = FirstNonEmpty(
-            GetDocumentProperty(doc, "Custom", {"Espesor", "Thickness", "Espesor del material"}),
-            GetDocumentProperty(doc, "MechanicalModeling", {"Sheet Metal Gauge", "Thickness"}))
-        data.EspesorSource = If(String.IsNullOrWhiteSpace(data.Espesor), "vacío", sourceTag)
+        Dim modelPathHint As String = If(data Is Nothing, String.Empty, If(data.LinkedModelPath, String.Empty))
+        If IsMachinedParContext(doc, sourcePath) OrElse IsMachinedParContext(Nothing, modelPathHint) Then
+            data.Espesor = String.Empty
+            data.EspesorSource = "vacío"
+        Else
+            data.Espesor = FirstNonEmpty(
+                GetDocumentProperty(doc, "Custom", {"Espesor", "Thickness", "Espesor del material"}),
+                GetDocumentProperty(doc, "MechanicalModeling", {"Sheet Metal Gauge", "Thickness"}))
+            data.EspesorSource = If(String.IsNullOrWhiteSpace(data.Espesor), "vacío", sourceTag)
+        End If
 
         data.LargoL = FirstNonEmpty(GetDocumentProperty(doc, "Custom", {"L", "Largo", "Longitud"}))
         data.AltoH = FirstNonEmpty(GetDocumentProperty(doc, "Custom", {"H", "Alto", "Altura"}))
@@ -334,27 +430,39 @@ Public NotInheritable Class DrawingMetadataService
     End Sub
 
     Private Shared Sub ApplyTitleBlockProperties(doc As Object, data As DrawingMetadataInput, logger As AppLogger)
+        If doc Is Nothing OrElse data Is Nothing Then Return
+        SolidEdgeMetadataPropertyHelper.NormalizeMetadataPlaceholders(data)
+        SolidEdgeMetadataPropertyHelper.ApplyCadecroTitleBlockSummary(doc, data, logger)
+
         SetStandardAndCustomProperty(doc, "DocumentSummaryInformation", "Company", data.Cliente, "Custom", {"Cliente", "Client", "Empresa"}, logger)
-        SetStandardAndCustomProperty(doc, "ProjectInformation", "Project Name", data.Proyecto, "Custom", {"Proyecto", "PROYECTO"}, logger)
-        SetCustomPropertyAliases(doc, {"Pedido", "PEDIDO", "Order", "ORDER"}, data.Pedido, logger)
-        SetStandardAndCustomProperty(doc, "ProjectInformation", "Document Number", data.Plano, "Custom", {"Plano", "CODIGO", "Codigo", "Numero de plano"}, logger)
-        SetStandardAndCustomProperty(doc, "SummaryInformation", "Title", data.Titulo, "Custom", {"Titulo", "Título"}, logger)
+        SetStandardAndCustomProperty(doc, "ProjectInformation", "Project Name", data.Proyecto, "Custom", {"Proyecto", "PROYECTO", "proy"}, logger)
+        SetStandardAndCustomProperty(doc, "ProjectInformation", "Document Number", data.Plano, "Custom", {"Plano", "plan", "CODIGO", "Codigo", "Numero de plano", "Número de plano"}, logger)
+        SetStandardAndCustomProperty(doc, "SummaryInformation", "Title", FirstNonEmpty(data.Titulo, data.Denominacion), "Custom", {"Titulo", "Título", "Denominacion", "Denominación", "nom"}, logger)
+        SetStandardAndCustomProperty(doc, "SummaryInformation", "Subject", data.Pedido, "Custom", {"Pedido", "PEDIDO", "Order", "ORDER"}, logger)
         SetStandardAndCustomProperty(doc, "SummaryInformation", "Revision Number", data.Revision, "Custom", {"Revision", "Revisión"}, logger)
-        SetStandardAndCustomProperty(doc, "SummaryInformation", "Author", data.Autor, "Custom", {"Autor"}, logger)
-        SetCustomPropertyAliases(doc, {"FechaPlano", "Fecha"}, data.Fecha.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture), logger)
+        SetStandardAndCustomProperty(doc, "SummaryInformation", "Author", data.Autor, "Custom", {"Autor", "autor", "aut"}, logger)
+        SetCustomPropertyAliases(doc, {"FechaPlano", "Fecha", "fec"}, data.Fecha.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture), logger)
     End Sub
 
     Private Shared Sub ApplyPartListProperties(doc As Object, data As DrawingMetadataInput, logger As AppLogger)
-        SetCustomPropertyAliases(doc, {"Numero", "Número", "ItemNumber", "NumeroPartList"}, data.Numero, logger)
+        If doc Is Nothing OrElse data Is Nothing Then Return
+        SolidEdgeMetadataPropertyHelper.NormalizeMetadataPlaceholders(data)
+
+        SetCustomPropertyAliases(doc, {"Numero", "Número", "ItemNumber", "NumeroPartList", "NumeroPieza"}, data.Numero, logger)
         SetCustomPropertyAliases(doc, {"Cantidad", "Quantity"}, data.Cantidad, logger)
-        SetCustomPropertyAliases(doc, {"NombreArchivo", "FileName"}, data.NombreArchivo, logger)
-        SetCustomPropertyAliases(doc, {"Denominacion", "Denominación"}, data.Denominacion, logger)
-        SetCustomPropertyAliases(doc, {"Material"}, data.Material, logger)
-        SetCustomPropertyAliases(doc, {"Espesor", "Thickness", "Espesor del material"}, data.Espesor, logger)
+        SetCustomPropertyAliases(doc, {"NombreArchivo", "FileName", "Nombre"}, data.NombreArchivo, logger)
+        SetCustomPropertyAliases(doc, {"Material", "mat"}, data.Material, logger)
+        If IsMachinedParContext(doc, If(data.LinkedModelPath, String.Empty)) AndAlso String.IsNullOrWhiteSpace(data.Espesor) Then
+            ClearCustomPropertyAliases(doc, {"Espesor", "Thickness", "Espesor del material"}, logger)
+        Else
+            SetCustomPropertyAliases(doc, {"Espesor", "Thickness", "Espesor del material"}, data.Espesor, logger)
+        End If
         SetCustomPropertyAliases(doc, {"L", "Largo", "Longitud"}, data.LargoL, logger)
         SetCustomPropertyAliases(doc, {"H", "Alto", "Altura"}, data.AltoH, logger)
         SetCustomPropertyAliases(doc, {"D", "Ancho", "Profundidad", "Fondo"}, data.DatoD, logger)
         SetCustomPropertyAliases(doc, {"Peso", "Weight", "Mass"}, data.Peso, logger)
+        ' PART LIST CADEBRO enlaza código de plano a Custom.CODIGO
+        SetCustomPropertyAliases(doc, {"CODIGO", "Codigo", "Código", "Plano", "plan"}, data.Plano, logger)
     End Sub
 
     Private Shared Sub ApplyModelProperties(doc As Object, data As DrawingMetadataInput, logger As AppLogger)
@@ -397,51 +505,38 @@ Public NotInheritable Class DrawingMetadataService
         If data Is Nothing Then Return
 
         Dim materialDoc As Object = If(modelDoc, draftDoc)
-        If materialDoc IsNot Nothing AndAlso String.IsNullOrWhiteSpace(data.Material) Then
+        If modelDoc IsNot Nothing AndAlso String.IsNullOrWhiteSpace(data.Material) Then
             TryDetectMaterial(materialDoc, logger, data)
         End If
 
-        If String.IsNullOrWhiteSpace(data.Espesor) Then
-            TryDetectEspesor(modelDoc, draftDoc, logger, data)
+        TryDetectEspesor(modelDoc, draftDoc, logger, data)
+
+        Dim modelPath As String = If(data Is Nothing, String.Empty, If(data.LinkedModelPath, String.Empty))
+        If IsMachinedParContext(modelDoc, modelPath) AndAlso Not data.EspesorIsManual Then
+            data.Espesor = String.Empty
+            data.EspesorSource = "vacío"
         End If
 
-        If draftDoc IsNot Nothing Then
-            TryEnrichLhdFromDrawingViews(draftDoc, data, logger)
+        Dim l As String = String.Empty
+        Dim h As String = String.Empty
+        Dim d As String = String.Empty
+        Dim lhdSrc As String = String.Empty
+
+        If modelDoc IsNot Nothing AndAlso PreferModelBoundingBoxForLhd(modelDoc, modelPath) Then
+            data.AltoH = String.Empty
+            data.DatoD = String.Empty
         End If
 
-        If modelDoc IsNot Nothing Then
-            If String.IsNullOrWhiteSpace(data.Peso) Then
-                TryDetectPeso(modelDoc, logger, data)
-            End If
-
-            If String.IsNullOrWhiteSpace(data.LargoL) OrElse String.IsNullOrWhiteSpace(data.AltoH) OrElse String.IsNullOrWhiteSpace(data.DatoD) Then
-                Dim l As String = String.Empty
-                Dim h As String = String.Empty
-                Dim d As String = String.Empty
-                If TryComputeLhdFromModelDoc(modelDoc, logger, l, h, d) Then
-                    If String.IsNullOrWhiteSpace(data.LargoL) Then data.LargoL = l
-                    If String.IsNullOrWhiteSpace(data.AltoH) Then data.AltoH = h
-                    If String.IsNullOrWhiteSpace(data.DatoD) Then data.DatoD = d
-                    If data.LHDSource = "vacío" OrElse String.IsNullOrWhiteSpace(data.LHDSource) Then
-                        data.LHDSource = "Caja 3D (modelo)"
-                    End If
-                End If
-            End If
+        If TryComputeLhdSameAsCalcButton(draftDoc, modelDoc, logger, l, h, d, lhdSrc) Then
+            data.LargoL = l
+            data.AltoH = h
+            data.DatoD = d
+            data.LHDSource = lhdSrc
+            logger?.Log("[METADATA][LHD][ENRICH] " & lhdSrc & " → L=" & l & " H=" & h & " D=" & d)
         End If
 
-        If draftDoc IsNot Nothing AndAlso
-           (String.IsNullOrWhiteSpace(data.LargoL) OrElse String.IsNullOrWhiteSpace(data.AltoH) OrElse String.IsNullOrWhiteSpace(data.DatoD)) Then
-            Dim l As String = String.Empty
-            Dim h As String = String.Empty
-            Dim d As String = String.Empty
-            If TryComputeLhdFromDraft(draftDoc, logger, l, h, d) Then
-                If String.IsNullOrWhiteSpace(data.LargoL) Then data.LargoL = l
-                If String.IsNullOrWhiteSpace(data.AltoH) Then data.AltoH = h
-                If String.IsNullOrWhiteSpace(data.DatoD) Then data.DatoD = d
-                If data.LHDSource = "vacío" OrElse String.IsNullOrWhiteSpace(data.LHDSource) Then
-                    data.LHDSource = "Calculado (DFT)"
-                End If
-            End If
+        If modelDoc IsNot Nothing AndAlso String.IsNullOrWhiteSpace(data.Peso) Then
+            TryDetectPeso(modelDoc, logger, data)
         End If
     End Sub
 
@@ -460,7 +555,10 @@ Public NotInheritable Class DrawingMetadataService
             PopulatePartListFieldsFromDocument(draftDoc, dftPath, data, logger, "DFT")
 
             Dim modelPath As String = TryGetPrimaryLinkedModelFullPath(draftDoc)
-            Dim modelDoc As Object = TryFindOpenDocumentByPath(draftDoc, modelPath)
+            If String.IsNullOrWhiteSpace(modelPath) OrElse Not File.Exists(modelPath) Then
+                modelPath = TryInferModelPathBesideDft(dftPath)
+            End If
+            Dim modelDoc As Object = TryOpenLinkedModelDocument(draftDoc, modelPath, logger)
             If modelDoc IsNot Nothing AndAlso Not String.IsNullOrWhiteSpace(modelPath) Then
                 Dim modelData As New DrawingMetadataInput()
                 PopulateCommonTitleBlockFields(modelDoc, modelPath, modelData, logger, "modelo")
@@ -472,14 +570,22 @@ Public NotInheritable Class DrawingMetadataService
             End If
 
             EnrichPartListPhysicalFields(modelDoc, draftDoc, data, logger)
+            If Not String.IsNullOrWhiteSpace(data.NombreArchivo) Then
+                data.Plano = data.NombreArchivo
+                data.PlanoSource = If(String.IsNullOrWhiteSpace(data.NombreArchivoSource), "mismo que nombre archivo", data.NombreArchivoSource)
+            End If
+            SolidEdgeMetadataPropertyHelper.NormalizeMetadataPlaceholders(data)
 
             ApplyTitleBlockProperties(draftDoc, data, logger)
             ApplyPartListProperties(draftDoc, data, logger)
             If modelDoc IsNot Nothing Then
                 ApplyPartListProperties(modelDoc, data, logger)
+                Dim propTextWrites As Integer = PartsListPropertyTextWriter.ApplyAllPartsListsOnDraft(modelDoc, draftDoc, data, logger)
+                logger?.Log("[METADATA][REFRESH][PROP_TEXT] escritas=" & propTextWrites.ToString(CultureInfo.InvariantCulture))
+                TryMirrorEspesorOnMechanicalModel(modelDoc, data.Espesor, logger)
             End If
 
-            TryUpdatePartsLists(draftDoc, logger)
+            FinalizePartListDisplay(draftDoc, data, logger)
             logger?.Log("[METADATA][REFRESH][OK] plano=" & If(data.Plano, "") &
                         " pedido=" & If(data.Pedido, "") &
                         " L=" & If(data.LargoL, "") &
@@ -491,6 +597,66 @@ Public NotInheritable Class DrawingMetadataService
             logger?.Warn("[METADATA][REFRESH][FAIL] " & ex.Message)
             Return False
         End Try
+    End Function
+
+    Public Shared Function TryComputeLhdSameAsCalcButton(draftDoc As Object,
+                                                         modelDoc As Object,
+                                                         logger As AppLogger,
+                                                         ByRef L As String,
+                                                         ByRef H As String,
+                                                         ByRef D As String,
+                                                         ByRef lhdSourceLabel As String) As Boolean
+        L = String.Empty
+        H = String.Empty
+        D = String.Empty
+        lhdSourceLabel = String.Empty
+
+        Dim preferModelFirst As Boolean = PreferModelBoundingBoxForLhd(modelDoc)
+
+        If preferModelFirst AndAlso modelDoc IsNot Nothing Then
+            If TryComputeLhdFromModelDoc(modelDoc, logger, L, H, D) Then
+                lhdSourceLabel = "Caja 3D (modelo)"
+                Return True
+            End If
+        End If
+
+        If draftDoc IsNot Nothing Then
+            If TryComputeLhdFromDraft(draftDoc, logger, L, H, D) Then
+                lhdSourceLabel = "Cotas DFT (lineales)"
+                Return True
+            End If
+        End If
+
+        If Not preferModelFirst AndAlso modelDoc IsNot Nothing Then
+            If TryComputeLhdFromModelDoc(modelDoc, logger, L, H, D) Then
+                lhdSourceLabel = "Caja 3D (modelo)"
+                Return True
+            End If
+        End If
+
+        If draftDoc IsNot Nothing Then
+            If TryComputeLhdFromDrawingViewTotals(draftDoc, logger, L, H, D) Then
+                lhdSourceLabel = "Cotas DFT (totales vista)"
+                logger?.Log("[METADATA][LHD][FROM_VIEW_TOTALS] L=" & L & " H=" & H & " D=" & D)
+                Return True
+            End If
+        End If
+
+        Return False
+    End Function
+
+    ''' <summary>Piezas mecanizadas (.par): la caja 3D es más fiable que cotas del plano (diámetros, vistas pequeñas).</summary>
+    Public Shared Function IsMachinedParContext(modelDoc As Object, Optional modelPath As String = Nothing) As Boolean
+        If TryCast(modelDoc, SheetMetalDocument) IsNot Nothing Then Return False
+        If TryCast(modelDoc, PartDocument) IsNot Nothing Then Return True
+        If Not String.IsNullOrWhiteSpace(modelPath) Then
+            Return String.Equals(Path.GetExtension(modelPath), ".par", StringComparison.OrdinalIgnoreCase)
+        End If
+        Return False
+    End Function
+
+    Private Shared Function PreferModelBoundingBoxForLhd(modelDoc As Object, Optional modelPath As String = Nothing) As Boolean
+        Return IsMachinedParContext(modelDoc, modelPath)
     End Function
 
     Private Shared Sub TryEnrichLhdFromDrawingViews(draftDoc As Object,
@@ -576,13 +742,22 @@ Public NotInheritable Class DrawingMetadataService
 
         Dim value As String = String.Empty
         Dim psmMm As Double = 0
+        Dim isSheetMetal As Boolean = TryCast(modelDoc, SheetMetalDocument) IsNot Nothing
+        Dim isMachinedPar As Boolean = IsMachinedParContext(modelDoc, If(data Is Nothing, Nothing, data.LinkedModelPath))
+
         If modelDoc IsNot Nothing Then
-            value = FirstNonEmpty(
-                GetDocumentProperty(modelDoc, "Custom", {"Espesor", "Espesor del material"}),
-                GetDocumentProperty(modelDoc, "MechanicalModeling", {"Sheet Metal Gauge", "Thickness"}))
-            If String.IsNullOrWhiteSpace(value) Then
-                psmMm = TryGetSheetMetalThicknessMm(modelDoc, logger)
-                If psmMm > 0 Then value = FormatNumberEs(psmMm, 2)
+            If isSheetMetal Then
+                value = FirstNonEmpty(
+                    GetDocumentProperty(modelDoc, "Custom", {"Espesor", "Espesor del material"}),
+                    GetDocumentProperty(modelDoc, "MechanicalModeling", {"Sheet Metal Gauge", "Thickness"}))
+                If String.IsNullOrWhiteSpace(value) Then
+                    psmMm = TryGetSheetMetalThicknessMm(modelDoc, logger)
+                    If psmMm > 0 Then value = FormatNumberEs(psmMm, 2)
+                End If
+            ElseIf Not isMachinedPar Then
+                value = FirstNonEmpty(
+                    GetDocumentProperty(modelDoc, "Custom", {"Espesor", "Espesor del material"}),
+                    GetDocumentProperty(modelDoc, "MechanicalModeling", {"Sheet Metal Gauge", "Thickness"}))
             End If
         End If
 
@@ -593,7 +768,21 @@ Public NotInheritable Class DrawingMetadataService
             Return
         End If
 
-        If draftDoc IsNot Nothing Then
+        ' Piezas mecanizadas (.par): las cotas pequeñas del DFT no son espesor real (p. ej. 9,90 mm de un detalle).
+        If isMachinedPar Then
+            Dim fromBboxPar As String = TryInferEspesorFromModelBoundingBox(modelDoc, logger)
+            If Not String.IsNullOrWhiteSpace(fromBboxPar) Then
+                data.Espesor = fromBboxPar
+                data.EspesorSource = "Caja 3D (modelo)"
+                Return
+            End If
+            data.Espesor = String.Empty
+            data.EspesorSource = "vacío"
+            If logger IsNot Nothing Then logger.Log("[METADATA][ESPESOR][PAR_SKIP_DFT] Sin espesor automático; indicar manualmente en UI.")
+            Return
+        End If
+
+        If draftDoc IsNot Nothing AndAlso isSheetMetal Then
             Dim fromDraft As String = TryInferThicknessFromDraftDimensions(draftDoc, logger)
             If Not String.IsNullOrWhiteSpace(fromDraft) Then
                 data.Espesor = fromDraft
@@ -603,10 +792,60 @@ Public NotInheritable Class DrawingMetadataService
             End If
         End If
 
+        If modelDoc IsNot Nothing Then
+            Dim fromBbox As String = TryInferEspesorFromModelBoundingBox(modelDoc, logger)
+            If Not String.IsNullOrWhiteSpace(fromBbox) Then
+                data.Espesor = fromBbox
+                data.EspesorSource = "Caja 3D (modelo)"
+                Return
+            End If
+        End If
+
         data.Espesor = String.Empty
         data.EspesorSource = "vacío"
         If logger IsNot Nothing Then logger.Log("[METADATA][ESPESOR][MISSING]")
     End Sub
+
+    Private Shared Function TryInferEspesorFromModelBoundingBox(modelDoc As Object, logger As AppLogger) As String
+        If modelDoc Is Nothing Then Return String.Empty
+        If TryCast(modelDoc, SheetMetalDocument) IsNot Nothing Then Return String.Empty
+
+        Try
+            Dim models As Models = Nothing
+            Dim partDocument As PartDocument = TryCast(modelDoc, PartDocument)
+            If partDocument Is Nothing OrElse partDocument.Models Is Nothing OrElse partDocument.Models.Count < 1 Then Return String.Empty
+            Dim firstModel As Model = partDocument.Models.Item(1)
+            If firstModel Is Nothing Then Return String.Empty
+
+            Dim body As Object = Nothing
+            Try : body = CallByName(firstModel, "Body", CallType.Get) : Catch : End Try
+            If body Is Nothing Then Return String.Empty
+
+            Dim minPt As Double() = New Double(2) {}
+            Dim maxPt As Double() = New Double(2) {}
+            CallByName(body, "GetRange", CallType.Method, minPt, maxPt)
+
+            Dim dims As New List(Of Double) From {
+                Math.Abs(maxPt(0) - minPt(0)) * 1000.0R,
+                Math.Abs(maxPt(1) - minPt(1)) * 1000.0R,
+                Math.Abs(maxPt(2) - minPt(2)) * 1000.0R
+            }
+            dims = dims.Where(Function(x) x > 0.05R).OrderBy(Function(x) x).ToList()
+            If dims.Count < 2 Then Return String.Empty
+
+            Dim smallest As Double = dims(0)
+            Dim largest As Double = dims(dims.Count - 1)
+            If largest <= 0 Then Return String.Empty
+            If smallest > 50.0R OrElse smallest / largest > 0.2R Then Return String.Empty
+
+            Dim formatted As String = FormatNumberEs(smallest, 2)
+            logger?.Log("[METADATA][ESPESOR][FROM_BBOX_MIN] mm=" & formatted)
+            Return formatted
+        Catch ex As Exception
+            logger?.Warn("[METADATA][ESPESOR][BBOX][WARN] " & ex.Message)
+            Return String.Empty
+        End Try
+    End Function
 
     Private Shared Sub TryDetectPeso(doc As Object, logger As AppLogger, data As DrawingMetadataInput)
         If doc Is Nothing OrElse data Is Nothing Then Return
@@ -791,7 +1030,94 @@ Public NotInheritable Class DrawingMetadataService
             Return True
         End If
 
+        If TryCollectFromViewBboxes(draftDoc, logger, values) AndAlso values.Count >= 3 Then
+            AssignLhd(values, L, H, D)
+            If logger IsNot Nothing Then
+                logger.Log("[METADATA][LHD][FROM_DV_BBOX] L=" & L & " H=" & H & " D=" & D)
+            End If
+            Return True
+        End If
+
         Return False
+    End Function
+
+    Private Shared Function TryCollectFromViewBboxes(draftDoc As Object, logger As AppLogger, ByRef mmValues As List(Of Double)) As Boolean
+        mmValues = New List(Of Double)()
+        If draftDoc Is Nothing Then Return False
+
+        Try
+            Dim sections As Object = Nothing
+            Try : sections = CallByName(draftDoc, "Sections", CallType.Get) : Catch : End Try
+            If sections Is Nothing Then Return False
+
+            Dim sectionCount As Integer = SafeInt(CallByName(sections, "Count", CallType.Get))
+            For sectionIndex As Integer = 1 To sectionCount
+                Dim section As Object = GetItem(sections, sectionIndex)
+                If section Is Nothing Then Continue For
+                Dim sheets As Object = Nothing
+                Try : sheets = CallByName(section, "Sheets", CallType.Get) : Catch : End Try
+                If sheets Is Nothing Then Continue For
+
+                Dim sheetCount As Integer = SafeInt(CallByName(sheets, "Count", CallType.Get))
+                For sheetIndex As Integer = 1 To sheetCount
+                    Dim sheet As Object = GetItem(sheets, sheetIndex)
+                    If sheet Is Nothing Then Continue For
+                    Dim drawingViews As Object = Nothing
+                    Try : drawingViews = CallByName(sheet, "DrawingViews", CallType.Get) : Catch : End Try
+                    If drawingViews Is Nothing Then Continue For
+
+                    Dim viewCount As Integer = SafeInt(CallByName(drawingViews, "Count", CallType.Get))
+                    For viewIndex As Integer = 1 To viewCount
+                        Dim viewObj As Object = GetItem(drawingViews, viewIndex)
+                        If viewObj Is Nothing Then Continue For
+
+                        Dim scale As Double = 1.0R
+                        Try
+                            scale = Convert.ToDouble(CallByName(viewObj, "Scale", CallType.Get), CultureInfo.InvariantCulture)
+                        Catch
+                        End Try
+                        If scale <= 0.000000001R Then scale = 1.0R
+
+                        Dim minX As Double, minY As Double, maxX As Double, maxY As Double
+                        If Not TryReadObjectRange(viewObj, minX, minY, maxX, maxY) Then Continue For
+
+                        Dim widthMm = Math.Abs(maxX - minX) / scale * 1000.0R
+                        Dim heightMm = Math.Abs(maxY - minY) / scale * 1000.0R
+                        If widthMm > 0.05R Then mmValues.Add(widthMm)
+                        If heightMm > 0.05R Then mmValues.Add(heightMm)
+                    Next
+                Next
+            Next
+        Catch ex As Exception
+            logger?.Warn("[METADATA][LHD][BBOX][WARN] " & ex.Message)
+        End Try
+
+        mmValues = DeduplicateMm(mmValues, TolMm)
+        mmValues = mmValues.OrderByDescending(Function(x) x).ToList()
+        Return mmValues.Count >= 3
+    End Function
+
+    Private Shared Function TryOpenLinkedModelDocument(draftDoc As Object, modelPath As String, logger As AppLogger) As Object
+        Dim modelDoc As Object = TryFindOpenDocumentByPath(draftDoc, modelPath)
+        If modelDoc IsNot Nothing Then
+            logger?.Log("[METADATA][MODEL_OPEN][ALREADY] " & modelPath)
+            Return modelDoc
+        End If
+        If draftDoc Is Nothing OrElse String.IsNullOrWhiteSpace(modelPath) OrElse Not File.Exists(modelPath) Then Return Nothing
+
+        Dim ext As String = Path.GetExtension(modelPath).ToLowerInvariant()
+        If ext <> ".par" AndAlso ext <> ".psm" AndAlso ext <> ".asm" Then Return Nothing
+
+        Try
+            Dim app As Object = CallByName(draftDoc, "Application", CallType.Get)
+            If app Is Nothing Then Return Nothing
+            modelDoc = CallByName(CallByName(app, "Documents", CallType.Get), "Open", CallType.Method, modelPath)
+            logger?.Log("[METADATA][MODEL_OPEN][OK] " & modelPath)
+            Return modelDoc
+        Catch ex As Exception
+            logger?.Warn("[METADATA][MODEL_OPEN][WARN] " & ex.Message)
+            Return Nothing
+        End Try
     End Function
 
     Private Shared Sub FillEmptyFieldsFromModel(target As DrawingMetadataInput, source As DrawingMetadataInput)
@@ -815,7 +1141,9 @@ Public NotInheritable Class DrawingMetadataService
         FillEmptyField(target, source, Sub(t, v) t.NombreArchivo = v, Function(t) t.NombreArchivo, Function(s) s.NombreArchivo, Sub(t) t.NombreArchivoSource = "modelo enlazado")
         FillEmptyField(target, source, Sub(t, v) t.Denominacion = v, Function(t) t.Denominacion, Function(s) s.Denominacion, Sub(t) t.DenominacionSource = "modelo enlazado")
         FillEmptyField(target, source, Sub(t, v) t.Material = v, Function(t) t.Material, Function(s) s.Material, Sub(t) t.MaterialSource = "modelo enlazado")
-        FillEmptyField(target, source, Sub(t, v) t.Espesor = v, Function(t) t.Espesor, Function(s) s.Espesor, Sub(t) t.EspesorSource = "modelo enlazado")
+        If Not IsMachinedParContext(Nothing, If(target Is Nothing, Nothing, target.LinkedModelPath)) Then
+            FillEmptyField(target, source, Sub(t, v) t.Espesor = v, Function(t) t.Espesor, Function(s) s.Espesor, Sub(t) t.EspesorSource = "modelo enlazado")
+        End If
         FillEmptyField(target, source, Sub(t, v) t.Peso = v, Function(t) t.Peso, Function(s) s.Peso, Sub(t) t.PesoSource = "modelo enlazado")
         FillEmptyField(target, source, Sub(t, v) t.LargoL = v, Function(t) t.LargoL, Function(s) s.LargoL, Nothing)
         FillEmptyField(target, source, Sub(t, v) t.AltoH = v, Function(t) t.AltoH, Function(s) s.AltoH, Nothing)
@@ -860,54 +1188,148 @@ Public NotInheritable Class DrawingMetadataService
         data.PesoSource = "vacío"
     End Sub
 
-    Private Shared Function GetDocumentProperty(doc As Object, setName As String, propNames As IEnumerable(Of String)) As String
-        If doc Is Nothing OrElse propNames Is Nothing Then Return String.Empty
+    Private Shared Sub ResolvePedidoFromDocument(doc As Object,
+                                                 inputPath As String,
+                                                 logger As AppLogger,
+                                                 data As DrawingMetadataInput,
+                                                 Optional inferFromPath As Boolean = False)
+        If data Is Nothing Then Return
+        data.Pedido = String.Empty
+        data.PedidoSource = String.Empty
 
-        Dim propSet As Object = TryGetPropertySet(doc, setName)
-        If propSet Is Nothing Then Return String.Empty
+        Dim customKeys As String() = {
+            "Pedido", "PEDIDO", "Order", "ORDER", "Purchase Order", "PurchaseOrder",
+            "NumeroPedido", "Número de pedido", "Numero de pedido",
+            "Nº pedido", "No pedido", "No. pedido", "N.º pedido",
+            "RefPedido", "REF_PEDIDO", "Ref. pedido", "PedidoCliente",
+            "OC", "Orden de compra", "OrdenCompra"
+        }
 
-        For Each propName In propNames
-            Dim value As String = TryReadPropertyValue(propSet, propName)
-            If Not String.IsNullOrWhiteSpace(value) Then Return value.Trim()
+        For Each ck In customKeys
+            Dim v As String = GetDocumentProperty(doc, "Custom", {ck})
+            v = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("Pedido", v)
+            If Not String.IsNullOrWhiteSpace(v) Then
+                data.Pedido = v
+                data.PedidoSource = "Custom." & ck
+                logger?.Log("[METADATA][PEDIDO][FROM] " & data.PedidoSource & " = " & data.Pedido)
+                Return
+            End If
         Next
 
-        Return String.Empty
+        ' CADEBRO: campo PEDIDO del cajetín suele enlazar a Summary Asunto/Subject.
+        Dim subjectPedido As String = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("Pedido", FirstNonEmpty(
+            SolidEdgeMetadataPropertyHelper.TryGetSummaryInfoField(doc, "Subject"),
+            GetDocumentProperty(doc, "SummaryInformation", {"Subject", "Asunto"})))
+        If Not String.IsNullOrWhiteSpace(subjectPedido) Then
+            data.Pedido = subjectPedido
+            data.PedidoSource = "Summary.Subject"
+            logger?.Log("[METADATA][PEDIDO][FROM] Summary.Subject = " & data.Pedido)
+            Return
+        End If
+
+        For Each ck In customKeys
+            Dim vProj As String = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("Pedido", GetDocumentProperty(doc, "ProjectInformation", {ck}))
+            If Not String.IsNullOrWhiteSpace(vProj) Then
+                data.Pedido = vProj
+                data.PedidoSource = "ProjectInformation." & ck
+                Return
+            End If
+            Dim vSum As String = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("Pedido", GetDocumentProperty(doc, "SummaryInformation", {ck}))
+            If Not String.IsNullOrWhiteSpace(vSum) Then
+                data.Pedido = vSum
+                data.PedidoSource = "SummaryInformation." & ck
+                Return
+            End If
+        Next
+
+        Dim stock As String = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("Pedido",
+            GetDocumentProperty(doc, "ProjectInformation", {"Stock Number", "Número de existencias"}))
+        If Not String.IsNullOrWhiteSpace(stock) Then
+            data.Pedido = stock
+            data.PedidoSource = "ProjectInformation.Stock Number"
+            Return
+        End If
+
+        If Not inferFromPath Then Return
+        data.Pedido = InferPedidoFromPath(inputPath, logger)
+        If Not String.IsNullOrWhiteSpace(data.Pedido) Then
+            data.PedidoSource = "Inferido (carpeta o nombre de archivo)"
+        End If
+    End Sub
+
+    Private Shared Sub OverlayDraftPartListCustomKeys(doc As Object, data As DrawingMetadataInput, logger As AppLogger)
+        If doc Is Nothing OrElse data Is Nothing Then Return
+
+        Dim v As String = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("L", GetDocumentProperty(doc, "Custom", {"L"}))
+        If Not String.IsNullOrWhiteSpace(v) Then
+            data.LargoL = v
+            data.LHDSource = "DFT (Custom.L)"
+        End If
+        v = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("H", GetDocumentProperty(doc, "Custom", {"H"}))
+        If Not String.IsNullOrWhiteSpace(v) Then
+            data.AltoH = v
+            data.LHDSource = "DFT (Custom.L/H/D)"
+        End If
+        v = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("D", GetDocumentProperty(doc, "Custom", {"D"}))
+        If Not String.IsNullOrWhiteSpace(v) Then
+            data.DatoD = v
+            data.LHDSource = "DFT (Custom.L/H/D)"
+        End If
+
+        If String.IsNullOrWhiteSpace(data.Material) Then
+            v = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("Material", GetDocumentProperty(doc, "Custom", {"Material", "MATERIAL", "MAT", "MATERIA"}))
+            If Not String.IsNullOrWhiteSpace(v) Then
+                data.Material = v
+                data.MaterialSource = "DFT (Custom.Material)"
+            End If
+        End If
+
+        If Not IsMachinedParContext(Nothing, If(data.LinkedModelPath, String.Empty)) AndAlso
+           String.IsNullOrWhiteSpace(data.Espesor) AndAlso Not data.EspesorIsManual Then
+            v = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("Espesor", GetDocumentProperty(doc, "Custom", {"Espesor", "ESPESOR", "Thickness", "THICKNESS", "Thick", "Calib"}))
+            If Not String.IsNullOrWhiteSpace(v) Then
+                data.Espesor = v
+                data.EspesorSource = "DFT (Custom.Espesor)"
+            End If
+        End If
+
+        v = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("Cantidad", GetDocumentProperty(doc, "Custom", {"Cantidad"}))
+        If Not String.IsNullOrWhiteSpace(v) Then
+            data.Cantidad = v
+            data.CantidadSource = "DFT (Custom.Cantidad)"
+        End If
+
+        v = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("Plano", GetDocumentProperty(doc, "Custom", {"CODIGO", "Codigo", "Código"}))
+        If Not String.IsNullOrWhiteSpace(v) AndAlso String.IsNullOrWhiteSpace(data.Plano) Then
+            data.Plano = v
+            data.PlanoSource = "DFT (Custom.CODIGO)"
+        End If
+
+        v = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("Denominacion", GetDocumentProperty(doc, "Custom", {"Denominacion", "Denominación"}))
+        If Not String.IsNullOrWhiteSpace(v) Then
+            data.Denominacion = v
+            data.DenominacionSource = "DFT (Custom.Denominacion)"
+        End If
+
+        v = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("Peso", GetDocumentProperty(doc, "Custom", {"Peso", "Weight", "WEIGHT", "Mass"}))
+        If Not String.IsNullOrWhiteSpace(v) AndAlso String.IsNullOrWhiteSpace(data.Peso) Then
+            data.Peso = v
+            data.PesoSource = "DFT (Custom.Peso)"
+        End If
+    End Sub
+
+    Private Shared Function GetDocumentProperty(doc As Object, setName As String, propNames As IEnumerable(Of String)) As String
+        Return SolidEdgeMetadataPropertyHelper.GetDocumentProperty(doc, setName, propNames)
     End Function
 
     Private Shared Function TryGetPropertySet(doc As Object, setName As String) As Object
-        If doc Is Nothing OrElse String.IsNullOrWhiteSpace(setName) Then Return Nothing
-
-        Try
-            Dim propertySets As Object = CallByName(doc, "Properties", CallType.Get)
-            If propertySets Is Nothing Then Return Nothing
-
-            Try
-                Return CallByName(propertySets, "Item", CallType.Get, setName)
-            Catch
-                Return CallByName(propertySets, "Item", CallType.Method, setName)
-            End Try
-        Catch
-            Return Nothing
-        End Try
+        Return SolidEdgeMetadataPropertyHelper.ResolvePropertySet(doc, setName)
     End Function
 
     Private Shared Function TryReadPropertyValue(propSet As Object, propName As String) As String
-        If propSet Is Nothing OrElse String.IsNullOrWhiteSpace(propName) Then Return String.Empty
-
-        Try
-            Dim prop As Object = Nothing
-            Try
-                prop = CallByName(propSet, "Item", CallType.Get, propName)
-            Catch
-                prop = CallByName(propSet, "Item", CallType.Method, propName)
-            End Try
-
-            If prop Is Nothing Then Return String.Empty
-            Dim value As Object = CallByName(prop, "Value", CallType.Get)
-            Return If(value, String.Empty).ToString()
-        Catch
-            Return String.Empty
-        End Try
+        If propSet Is Nothing Then Return String.Empty
+        Dim prop As Object = SolidEdgeMetadataPropertyHelper.FindNamedItem(propSet, {propName})
+        Return SolidEdgeMetadataPropertyHelper.ReadPropertyValue(prop)
     End Function
 
     Private Shared Sub SetStandardAndCustomProperty(doc As Object,
@@ -918,8 +1340,9 @@ Public NotInheritable Class DrawingMetadataService
                                                     customPropertyNames As IEnumerable(Of String),
                                                     logger As AppLogger)
         If String.IsNullOrWhiteSpace(value) Then Return
-        TrySetProperty(doc, standardSetName, standardPropertyName, value, logger)
+        ' Custom primero: en .par en red los PropertySets estándar suelen ser de solo lectura.
         SetCustomPropertyAliases(doc, customPropertyNames, value, logger)
+        TrySetProperty(doc, standardSetName, standardPropertyName, value, logger)
     End Sub
 
     Private Shared Sub SetCustomPropertyAliases(doc As Object,
@@ -930,6 +1353,16 @@ Public NotInheritable Class DrawingMetadataService
 
         For Each propertyName In propertyNames
             TrySetProperty(doc, "Custom", propertyName, value, logger)
+        Next
+    End Sub
+
+    Private Shared Sub ClearCustomPropertyAliases(doc As Object,
+                                                  propertyNames As IEnumerable(Of String),
+                                                  logger As AppLogger)
+        If propertyNames Is Nothing Then Return
+        For Each propertyName In propertyNames
+            If String.IsNullOrWhiteSpace(propertyName) Then Continue For
+            SolidEdgeMetadataPropertyHelper.TrySetCustomProperty(doc, propertyName, String.Empty, logger)
         Next
     End Sub
 
@@ -963,10 +1396,14 @@ Public NotInheritable Class DrawingMetadataService
                 CallByName(propSet, "Add", CallType.Method, value, propertyName)
                 Return True
             Catch exAdd As Exception
-                If logger IsNot Nothing Then logger.Warn("[METADATA][PROP][WARN] " & setName & "." & propertyName & " -> " & exAdd.Message)
+                If logger IsNot Nothing AndAlso Not SolidEdgeMetadataPropertyHelper.IsAccessDeniedException(exAdd) Then
+                    logger.Warn("[METADATA][PROP][WARN] " & setName & "." & propertyName & " -> " & exAdd.Message)
+                End If
             End Try
         Catch ex As Exception
-            If logger IsNot Nothing Then logger.Warn("[METADATA][PROP][WARN] " & setName & "." & propertyName & " -> " & ex.Message)
+            If logger IsNot Nothing AndAlso Not SolidEdgeMetadataPropertyHelper.IsAccessDeniedException(ex) Then
+                logger.Warn("[METADATA][PROP][WARN] " & setName & "." & propertyName & " -> " & ex.Message)
+            End If
         End Try
 
         Return False
@@ -1114,20 +1551,71 @@ Public NotInheritable Class DrawingMetadataService
         Dim count As Integer = SafeInt(CallByName(dimensions, "Count", CallType.Get))
         For index As Integer = 1 To count
             Dim dimension As Object = GetItem(dimensions, index)
-            If dimension Is Nothing OrElse IsRadialDimension(dimension) Then Continue For
+            If dimension Is Nothing OrElse Not IsLinearDimensionForPartList(dimension) Then Continue For
             Dim mm As Double = ReadDimensionValueMm(dimension)
             If mm > 0 Then sink.Add(mm)
         Next
     End Sub
 
-    Private Shared Function IsRadialDimension(dimension As Object) As Boolean
+    ''' <summary>Solo cotas lineales de distancia; excluye diámetros, radios y angulares.</summary>
+    Private Shared Function IsLinearDimensionForPartList(dimension As Object) As Boolean
         If dimension Is Nothing Then Return False
+        If IsRadialOrAngularDimension(dimension) Then Return False
+
         Try
-            Dim dimensionType As String = Convert.ToString(CallByName(dimension, "DimensionType", CallType.Get), CultureInfo.InvariantCulture).ToUpperInvariant()
-            If dimensionType.Contains("RADIUS") OrElse dimensionType.Contains("DIAMETER") OrElse dimensionType.Contains("RADIAL") Then Return True
+            Dim typeInt As Integer = Convert.ToInt32(CallByName(dimension, "DimensionType", CallType.Get), CultureInfo.InvariantCulture)
+            ' En Solid Edge Draft, DimensionType=1 corresponde a cotas lineales de distancia.
+            If typeInt = 1 Then Return True
+            If typeInt <> 0 Then Return False
         Catch
         End Try
+
+        Try
+            Dim typeName As String = Convert.ToString(CallByName(dimension, "DimensionType", CallType.Get), CultureInfo.InvariantCulture).ToUpperInvariant()
+            If typeName.Contains("LINEAR") OrElse typeName.Contains("DISTANCE") Then Return True
+            If typeName.Contains("RADIAL") OrElse typeName.Contains("RADIUS") OrElse typeName.Contains("DIAMETER") OrElse
+               typeName.Contains("ANGULAR") OrElse typeName.Contains("ARC") Then Return False
+        Catch
+        End Try
+
         Return False
+    End Function
+
+    Private Shared Function IsRadialOrAngularDimension(dimension As Object) As Boolean
+        If dimension Is Nothing Then Return False
+
+        Try
+            Dim display As String = Convert.ToString(CallByName(dimension, "DisplayString", CallType.Get), CultureInfo.InvariantCulture)
+            If Not String.IsNullOrWhiteSpace(display) Then
+                Dim trimmed As String = display.TrimStart()
+                If trimmed.Length > 0 AndAlso (trimmed(0) = "R"c OrElse trimmed(0) = "r"c OrElse
+                    trimmed.StartsWith("Ø", StringComparison.Ordinal) OrElse trimmed.StartsWith("ø", StringComparison.Ordinal)) Then
+                    Return True
+                End If
+            End If
+        Catch
+        End Try
+
+        Try
+            Dim dimensionType As String = Convert.ToString(CallByName(dimension, "DimensionType", CallType.Get), CultureInfo.InvariantCulture).ToUpperInvariant()
+            If dimensionType.Contains("RADIUS") OrElse dimensionType.Contains("DIAMETER") OrElse
+               dimensionType.Contains("RADIAL") OrElse dimensionType.Contains("ANGULAR") OrElse dimensionType.Contains("ARC") Then
+                Return True
+            End If
+        Catch
+        End Try
+
+        Try
+            Dim typeInt As Integer = Convert.ToInt32(CallByName(dimension, "DimensionType", CallType.Get), CultureInfo.InvariantCulture)
+            If typeInt <> 0 AndAlso typeInt <> 1 Then Return True
+        Catch
+        End Try
+
+        Return False
+    End Function
+
+    Private Shared Function IsRadialDimension(dimension As Object) As Boolean
+        Return IsRadialOrAngularDimension(dimension)
     End Function
 
     Private Shared Function ReadDimensionValueMm(dimension As Object) As Double
@@ -1165,7 +1653,7 @@ Public NotInheritable Class DrawingMetadataService
                     Dim dimensionCount As Integer = SafeInt(CallByName(dimensions, "Count", CallType.Get))
                     For dimensionIndex As Integer = 1 To dimensionCount
                         Dim dimension As Object = GetItem(dimensions, dimensionIndex)
-                        If dimension Is Nothing OrElse IsRadialDimension(dimension) Then Continue For
+                        If dimension Is Nothing OrElse Not IsLinearDimensionForPartList(dimension) Then Continue For
                         Dim mm As Double = ReadDimensionValueMm(dimension)
                         If mm > 0.05 Then mmValues.Add(mm)
                     Next
@@ -1429,23 +1917,84 @@ Public NotInheritable Class DrawingMetadataService
             Dim docs = CallByName(app, "Documents", CallType.Get)
             If docs Is Nothing Then Return Nothing
             Dim count As Integer = SafeInt(CallByName(docs, "Count", CallType.Get))
-            Dim target = Path.GetFullPath(fullPath)
+            Dim target As String = String.Empty
+            Dim targetName As String = String.Empty
+            Try
+                target = Path.GetFullPath(fullPath)
+                targetName = Path.GetFileName(target)
+            Catch
+                target = fullPath.Trim()
+                targetName = Path.GetFileName(target)
+            End Try
+
             For i As Integer = 1 To count
                 Dim doc = GetItem(docs, i)
                 If doc Is Nothing Then Continue For
                 Dim docPath As String = String.Empty
                 Try : docPath = Convert.ToString(CallByName(doc, "FullName", CallType.Get), CultureInfo.InvariantCulture) : Catch : End Try
                 If String.IsNullOrWhiteSpace(docPath) Then Continue For
-                If String.Equals(Path.GetFullPath(docPath), target, StringComparison.OrdinalIgnoreCase) Then Return doc
+                Try
+                    If String.Equals(Path.GetFullPath(docPath), target, StringComparison.OrdinalIgnoreCase) Then Return doc
+                Catch
+                End Try
+                If Not String.IsNullOrWhiteSpace(targetName) AndAlso
+                   String.Equals(Path.GetFileName(docPath), targetName, StringComparison.OrdinalIgnoreCase) Then
+                    Return doc
+                End If
             Next
         Catch
         End Try
         Return Nothing
     End Function
 
+    Private Shared Function ResolveModelPathForMetadataApply(draftDoc As Object,
+                                                             dftPath As String,
+                                                             fallbackModelPath As String,
+                                                             logger As AppLogger) As String
+        Dim modelPath As String = TryGetPrimaryLinkedModelFullPath(draftDoc)
+        If String.IsNullOrWhiteSpace(modelPath) OrElse Not File.Exists(modelPath) Then
+            modelPath = If(fallbackModelPath, String.Empty).Trim()
+        End If
+        If String.IsNullOrWhiteSpace(modelPath) OrElse Not File.Exists(modelPath) Then
+            modelPath = TryInferModelPathBesideDft(dftPath)
+        End If
+        If Not String.IsNullOrWhiteSpace(modelPath) AndAlso File.Exists(modelPath) Then
+            logger?.Log("[METADATA][MODEL][RESOLVE] " & modelPath)
+        Else
+            logger?.Warn("[METADATA][MODEL][RESOLVE][WARN] Sin .par/.psm enlazado para " & If(dftPath, ""))
+            modelPath = String.Empty
+        End If
+        Return modelPath
+    End Function
+
+    Private Shared Sub TryMirrorEspesorOnMechanicalModel(modelDoc As Object, espesor As String, logger As AppLogger)
+        If modelDoc Is Nothing OrElse String.IsNullOrWhiteSpace(espesor) Then Return
+        If TryCast(modelDoc, SheetMetalDocument) Is Nothing Then Return
+        SolidEdgeMetadataPropertyHelper.TrySetDocumentProperty(modelDoc, "MechanicalModeling", "Sheet Metal Gauge", espesor.Trim(), logger)
+        SolidEdgeMetadataPropertyHelper.TrySetDocumentProperty(modelDoc, "MechanicalModeling", "Thickness", espesor.Trim(), logger)
+    End Sub
+
+    Private Shared Sub FinalizePartListDisplay(draftDoc As Object, data As DrawingMetadataInput, logger As AppLogger)
+        If draftDoc Is Nothing OrElse data Is Nothing Then Return
+        TryUpdatePartsLists(draftDoc, logger)
+        PartsListCellWriter.PushPhysicalFieldsToDraftPartsLists(draftDoc, data, logger)
+        TryUpdatePartsLists(draftDoc, logger)
+    End Sub
+
     Private Shared Sub TryUpdatePartsLists(draftDoc As Object, logger As AppLogger)
         If draftDoc Is Nothing Then Return
         Try
+            Try
+                CallByName(draftDoc, "UpdatePropertyTextCacheAndDisplay", CallType.Method)
+                logger?.Log("[METADATA][PARTLIST][PROP_TEXT][OK]")
+            Catch exProp As Exception
+                logger?.Warn("[METADATA][PARTLIST][PROP_TEXT][WARN] " & exProp.Message)
+                Try
+                    CallByName(draftDoc, "UpdatePropertyTextDisplay", CallType.Method)
+                Catch
+                End Try
+            End Try
+
             Dim partsLists As Object = Nothing
             For Each propertyName In New String() {"PartsLists", "PartsListTables"}
                 Try

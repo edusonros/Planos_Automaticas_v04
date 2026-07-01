@@ -58,14 +58,21 @@ Namespace Phase1Dimensioning
         ctx.IsFlatView = IsFlatView(ctx)
       Next
 
+      ApplyDesignatedFlatViews(contexts)
+
       Dim principal = SelectPrincipalView(contexts)
       If principal IsNot Nothing Then principal.IsPrincipal = True
 
-      MarkFlatPatternViews(contexts, principal)
+      If Not contexts.Any(Function(c) c IsNot Nothing AndAlso c.IsFlatView) Then
+        MarkFlatPatternViews(contexts, principal)
+      End If
 
       For Each ctx In contexts
         ctx.IsEdgeLike = IsEdgeLikeSpan(ctx.HorizontalSpan, ctx.VerticalSpan)
-        If ctx.IsFlatView Then
+        If ctx.IsFlatView OrElse IsDesignatedFlatView(ctx) Then
+          ctx.IsFlatView = True
+          ctx.IsAuxiliary = False
+        ElseIf ctx.IsPrincipal Then
           ctx.IsAuxiliary = False
         Else
           ctx.IsAuxiliary = IsAuxiliaryCandidate(ctx, contexts)
@@ -92,7 +99,8 @@ Namespace Phase1Dimensioning
 
     Public Shared Function ShouldSkipEntireView(ctx As Phase1ViewContext) As Boolean
       If ctx Is Nothing OrElse ctx.View Is Nothing Then Return True
-      If ctx.IsFlatView Then Return False
+      If ctx.IsFlatView OrElse IsDesignatedFlatView(ctx) Then Return False
+      If ctx.IsPrincipal Then Return False
       If ctx.View.IsIsometric OrElse Not ctx.View.IsDimensionable Then Return True
       Return ctx.IsAuxiliary
     End Function
@@ -102,41 +110,123 @@ Namespace Phase1Dimensioning
       Return ctx IsNot Nothing AndAlso (ctx.IsPrincipal OrElse ctx.IsFlatView)
     End Function
 
-    Public Shared Function ShouldCreateTotals(ctx As Phase1ViewContext) As Boolean
-      Return ShouldCreateExteriorDimensions(ctx)
+    Public Shared Function ShouldCreateTotals(ctx As Phase1ViewContext,
+                                              Optional allContexts As IList(Of Phase1ViewContext) = Nothing) As Boolean
+      Return ShouldCreateExteriorDimensions(ctx, allContexts)
     End Function
 
     ''' <summary>Toda vista ortografica util recibe totales H/V exteriores si la geometria lo permite.</summary>
-    Public Shared Function ShouldCreateExteriorDimensions(ctx As Phase1ViewContext) As Boolean
-      If ctx Is Nothing OrElse ctx.View Is Nothing Then Return False
-      If ctx.View.IsIsometric OrElse Not ctx.View.IsDimensionable Then Return False
-      Return Not ctx.IsAuxiliary
-    End Function
-
-    Public Shared Function ShouldCreateDiameters(ctx As Phase1ViewContext) As Boolean
+    Public Shared Function ShouldCreateExteriorDimensions(ctx As Phase1ViewContext,
+                                                          Optional allContexts As IList(Of Phase1ViewContext) = Nothing) As Boolean
       If ctx Is Nothing OrElse ctx.View Is Nothing Then Return False
       If ctx.View.IsIsometric OrElse Not ctx.View.IsDimensionable Then Return False
       If ctx.IsAuxiliary Then Return False
+      If Phase1PlacementPreferences.SkipEdgeViewsWhenFlatPresent AndAlso
+         allContexts IsNot Nothing AndAlso IsEdgeProjectionOfFlat(ctx, allContexts) Then Return False
+      Return True
+    End Function
+
+    Private Shared Function HasFlatView(allContexts As IList(Of Phase1ViewContext)) As Boolean
+      Return allContexts IsNot Nothing AndAlso allContexts.Any(Function(c) c IsNot Nothing AndAlso c.IsFlatView)
+    End Function
+
+    Private Shared Function ShouldRestrictDetailToFlatView(ctx As Phase1ViewContext,
+                                                           allContexts As IList(Of Phase1ViewContext)) As Boolean
+      Return Phase1PlacementPreferences.RestrictChainsAndDiametersToFlatView AndAlso
+             allContexts IsNot Nothing AndAlso HasFlatView(allContexts) AndAlso
+             Not ctx.IsFlatView AndAlso Not ctx.IsPrincipal AndAlso
+             IsEdgeProjectionOfFlat(ctx, allContexts)
+    End Function
+
+    Public Shared Function ShouldCreateDiameters(ctx As Phase1ViewContext,
+                                                 Optional allContexts As IList(Of Phase1ViewContext) = Nothing) As Boolean
+      If ctx Is Nothing OrElse ctx.View Is Nothing Then Return False
+      If ctx.View.IsIsometric OrElse Not ctx.View.IsDimensionable Then Return False
+      If ctx.IsAuxiliary Then Return False
+      If ShouldRestrictDetailToFlatView(ctx, allContexts) Then Return False
+      If Phase1PlacementPreferences.SkipEdgeViewsWhenFlatPresent AndAlso
+         allContexts IsNot Nothing AndAlso IsEdgeProjectionOfFlat(ctx, allContexts) Then Return False
       If ShouldDimensionLikePrincipal(ctx) Then Return True
       Return ctx.View.Circles > 0
     End Function
 
-    Public Shared Function ShouldCreateRadii(ctx As Phase1ViewContext) As Boolean
+    Public Shared Function ShouldCreateRadii(ctx As Phase1ViewContext,
+                                             Optional allContexts As IList(Of Phase1ViewContext) = Nothing) As Boolean
       If ctx Is Nothing OrElse ctx.View Is Nothing Then Return False
       If ctx.View.IsIsometric OrElse Not ctx.View.IsDimensionable Then Return False
       If ctx.IsAuxiliary Then Return False
+      If Phase1PlacementPreferences.SkipEdgeViewsWhenFlatPresent AndAlso
+         allContexts IsNot Nothing AndAlso IsEdgeProjectionOfFlat(ctx, allContexts) Then Return False
       If ShouldDimensionLikePrincipal(ctx) Then Return True
       Return Not ctx.IsEdgeLike
     End Function
 
-    Public Shared Function ShouldCreateHoleChains(ctx As Phase1ViewContext) As Boolean
-      Return ShouldCreateExteriorDimensions(ctx)
+    Public Shared Function ShouldCreateHoleChains(ctx As Phase1ViewContext,
+                                                  Optional allContexts As IList(Of Phase1ViewContext) = Nothing) As Boolean
+      If Not ShouldCreateExteriorDimensions(ctx, allContexts) Then Return False
+      If ShouldRestrictDetailToFlatView(ctx, allContexts) Then Return False
+      Return True
     End Function
 
-    Public Shared Function ShouldCreatePartials(ctx As Phase1ViewContext) As Boolean
+    Public Shared Function ShouldCreatePartials(ctx As Phase1ViewContext,
+                                                Optional allContexts As IList(Of Phase1ViewContext) = Nothing) As Boolean
       If ctx Is Nothing OrElse ctx.View Is Nothing Then Return False
       If ctx.View.IsIsometric OrElse Not ctx.View.IsDimensionable Then Return False
-      Return Not ctx.IsAuxiliary
+      If ctx.IsAuxiliary Then Return False
+      If Phase1PlacementPreferences.SkipEdgeViewsWhenFlatPresent AndAlso
+         allContexts IsNot Nothing AndAlso IsEdgeProjectionOfFlat(ctx, allContexts) Then Return False
+      Return True
+    End Function
+
+    Public Shared Function ShouldSkipAsEdgeProjection(ctx As Phase1ViewContext,
+                                                      allContexts As IList(Of Phase1ViewContext)) As Boolean
+      Return Phase1PlacementPreferences.SkipEdgeViewsWhenFlatPresent AndAlso
+             allContexts IsNot Nothing AndAlso
+             IsEdgeProjectionOfFlat(ctx, allContexts)
+    End Function
+
+    Private Shared Sub ApplyDesignatedFlatViews(contexts As IList(Of Phase1ViewContext))
+      If contexts Is Nothing Then Return
+      For Each ctx In contexts
+        If ctx Is Nothing Then Continue For
+        If IsDesignatedFlatView(ctx) Then
+          ctx.IsFlatView = True
+          ctx.IsAuxiliary = False
+        End If
+      Next
+    End Sub
+
+    Public Shared Function IsDesignatedFlatView(ctx As Phase1ViewContext) As Boolean
+      If ctx Is Nothing OrElse ctx.View Is Nothing Then Return False
+      If ctx.ClassifiedType = IntersectionViewType.FlatView Then Return True
+      Dim name = If(ctx.View.ViewName, "")
+      Return name.IndexOf("4516", StringComparison.Ordinal) >= 0
+    End Function
+
+    Public Shared Function IsThinEdgeProjection(h As Double,
+                                              v As Double,
+                                              flatH As Double,
+                                              flatV As Double) As Boolean
+      Const thinRatio As Double = 0.18R
+      If Not Double.IsNaN(h) AndAlso Not Double.IsNaN(flatH) AndAlso
+         Phase1DimensionValueHelper.ValuesCloseModel(h, flatH) AndAlso
+         Not Double.IsNaN(v) AndAlso Not Double.IsNaN(flatV) AndAlso v < flatV * thinRatio Then Return True
+      If Not Double.IsNaN(v) AndAlso Not Double.IsNaN(flatV) AndAlso
+         Phase1DimensionValueHelper.ValuesCloseModel(v, flatV) AndAlso
+         Not Double.IsNaN(h) AndAlso Not Double.IsNaN(flatH) AndAlso h < flatH * thinRatio Then Return True
+      Return False
+    End Function
+
+    Public Shared Function IsPlateLikeSpan(h As Double, v As Double) As Boolean
+      Return IsPlateLike(h, v)
+    End Function
+
+    Private Shared Function IsEdgeProjectionOfFlat(ctx As Phase1ViewContext,
+                                                   allContexts As IList(Of Phase1ViewContext)) As Boolean
+      If ctx Is Nothing OrElse allContexts Is Nothing Then Return False
+      Dim flat = allContexts.FirstOrDefault(Function(c) c IsNot Nothing AndAlso c.IsFlatView)
+      If flat Is Nothing OrElse ctx Is flat Then Return False
+      Return IsThinEdgeProjection(ctx.HorizontalSpan, ctx.VerticalSpan, flat.HorizontalSpan, flat.VerticalSpan)
     End Function
 
     Private Shared Function SelectPrincipalView(contexts As IList(Of Phase1ViewContext)) As Phase1ViewContext
@@ -212,7 +302,8 @@ Namespace Phase1Dimensioning
 
     Private Shared Function IsAuxiliaryCandidate(ctx As Phase1ViewContext, all As IList(Of Phase1ViewContext)) As Boolean
       If ctx Is Nothing OrElse ctx.View Is Nothing Then Return True
-      If ctx.IsFlatView Then Return False
+      If ctx.IsFlatView OrElse IsDesignatedFlatView(ctx) Then Return False
+      If ctx.IsPrincipal Then Return False
       If ctx.View.IsIsometric Then Return True
       If ctx.ClassifiedType = IntersectionViewType.DetailView Then Return True
       If ctx.InclinedLineRatio >= InclinedAuxiliaryRatio Then Return True

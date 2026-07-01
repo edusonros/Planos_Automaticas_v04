@@ -33,6 +33,12 @@ Namespace Phase1Dimensioning
       sb.AppendLine("DimensionsSkipped=" & docResult.DimensionsSkipped.ToString(CultureInfo.InvariantCulture))
       sb.AppendLine("DimensionsColoredBlue=" & docResult.DimensionsColoredBlue.ToString(CultureInfo.InvariantCulture))
       sb.AppendLine("ComErrors=" & docResult.ComErrors.ToString(CultureInfo.InvariantCulture))
+      sb.AppendLine("DimensionAuditReport=" & If(docResult.DimensionAuditReportPath, ""))
+      sb.AppendLine()
+      AppendFilterCatalog(sb)
+      AppendRejectionSummary(sb, docResult.Attempts)
+      sb.AppendLine()
+      AppendTrackEngancheSummary(sb, docResult.Attempts)
       sb.AppendLine()
       sb.AppendLine("## Intentos")
       For Each attempt In docResult.Attempts
@@ -51,16 +57,75 @@ Namespace Phase1Dimensioning
           " | visible=" & attempt.Visible.ToString() &
           " | sheetSafe=" & attempt.SheetSafe.ToString() &
           " | placement=" & If(attempt.PlacementStatus, "") &
+          " | track_raw_mm=" & FmtMetersAsMm(attempt.TrackDistanceAtRawMeters) &
+          " | track_create_mm=" & FmtMetersAsMm(attempt.TrackDistanceAtCreateMeters) &
+          " | track_accept_mm=" & FmtMetersAsMm(attempt.TrackDistanceMeters) &
           " | reject=" & If(attempt.RejectReason, "") &
+          " | filter=" & If(attempt.RemovedByFilter, Phase1DimensionFilterCatalog.GetFilterLabel(attempt.RejectReason)) &
           " | notes=" & If(attempt.Notes, ""))
       Next
       File.WriteAllText(reportPath, sb.ToString(), Encoding.UTF8)
       Return reportPath
     End Function
 
+    Private Shared Sub AppendFilterCatalog(sb As StringBuilder)
+      sb.AppendLine("## Filtros activos (Matriz Fase 1)")
+      For Each stageGroup In Phase1DimensionFilterCatalog.GetAllFilters().GroupBy(Function(f) f.Stage).OrderBy(Function(g) g.Key)
+        sb.AppendLine("### " & stageGroup.Key)
+        For Each filterDef In stageGroup
+          sb.AppendLine(filterDef.Code &
+                        " | " & filterDef.Label &
+                        " | " & If(filterDef.DeletesDimension, "ELIMINA cota", "evita crear / salta") &
+                        " | " & filterDef.Description)
+        Next
+      Next
+    End Sub
+
+    Private Shared Sub AppendTrackEngancheSummary(sb As StringBuilder, attempts As IEnumerable(Of Phase1DimensionAttempt))
+      sb.AppendLine("## TrackDistance al enganche (Solid Edge, metros / mm)")
+      sb.AppendLine("track_raw = SDK justo tras crear; track_create = tras ajuste preferido (+66/26/11 mm); track_accept = al aceptar.")
+      Dim created = If(attempts Is Nothing, New List(Of Phase1DimensionAttempt)(),
+                       attempts.Where(Function(a) a IsNot Nothing AndAlso a.Created).ToList())
+      If created.Count = 0 Then
+        sb.AppendLine("(sin cotas creadas)")
+        Return
+      End If
+      For Each attempt In created
+        sb.AppendLine(Phase1DimensionTrackEngancheLogger.FormatTrackLine(attempt))
+      Next
+    End Sub
+
+    Private Shared Sub AppendRejectionSummary(sb As StringBuilder, attempts As IEnumerable(Of Phase1DimensionAttempt))
+      sb.AppendLine("## Rechazos por filtro")
+      If attempts Is Nothing Then
+        sb.AppendLine("(sin intentos)")
+        Return
+      End If
+
+      Dim rejected = attempts.Where(Function(a) a IsNot Nothing AndAlso Not a.Accepted AndAlso Not String.IsNullOrWhiteSpace(a.RejectReason)).ToList()
+      If rejected.Count = 0 Then
+        sb.AppendLine("(sin rechazos)")
+        Return
+      End If
+
+      For Each grp In rejected.GroupBy(Function(a) a.RejectReason).OrderByDescending(Function(g) g.Count())
+        Dim code As String = grp.Key
+        Dim definition = Phase1DimensionFilterCatalog.TryGetFilter(code)
+        sb.AppendLine(code &
+                      " | " & Phase1DimensionFilterCatalog.GetFilterLabel(code) &
+                      " | n=" & grp.Count().ToString(CultureInfo.InvariantCulture) &
+                      " | elimina=" & If(definition IsNot Nothing AndAlso definition.DeletesDimension, "SI", "NO"))
+      Next
+    End Sub
+
     Private Shared Function Fmt(value As Double) As String
       If Double.IsNaN(value) Then Return ""
       Return value.ToString("0.######", CultureInfo.InvariantCulture)
+    End Function
+
+    Private Shared Function FmtMetersAsMm(meters As Double) As String
+      If Double.IsNaN(meters) Then Return ""
+      Return (meters * 1000.0R).ToString("0.###", CultureInfo.InvariantCulture)
     End Function
   End Class
 

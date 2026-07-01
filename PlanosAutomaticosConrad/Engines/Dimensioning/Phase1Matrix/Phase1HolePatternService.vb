@@ -265,6 +265,22 @@ Namespace Phase1Dimensioning
     Private Shared Function IsUsable(pt As SdkSheetPointTransformResult) As Boolean
       Return pt IsNot Nothing AndAlso String.Equals(pt.TransformStatus, "Ok", StringComparison.OrdinalIgnoreCase)
     End Function
+
+    Public Shared Function FindExteriorVerticalLine(view As SdkDimensionViewInfo, pickMinX As Boolean) As DrawingViewLineInfo
+      Return FindVerticalEdgeLine(view, pickMinX)
+    End Function
+
+    Public Shared Function FindExteriorHorizontalLine(view As SdkDimensionViewInfo, pickMinY As Boolean) As DrawingViewLineInfo
+      Return FindHorizontalEdgeLine(view, pickMinY)
+    End Function
+
+    Public Shared Function ResolveVerticalLineModelX(line As DrawingViewLineInfo, pickMinX As Boolean) As Double
+      Return VerticalLineModelX(line, pickMinX)
+    End Function
+
+    Public Shared Function ResolveHorizontalLineModelY(line As DrawingViewLineInfo, pickMinY As Boolean) As Double
+      Return HorizontalLineModelY(line, pickMinY)
+    End Function
   End Class
 
 End Namespace

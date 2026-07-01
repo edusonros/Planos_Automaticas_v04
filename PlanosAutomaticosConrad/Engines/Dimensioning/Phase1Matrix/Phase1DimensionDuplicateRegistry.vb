@@ -10,8 +10,11 @@ Namespace Phase1Dimensioning
   ''' Regla 9: evita repetir la misma dimension funcional en una vista y totales/Ø a nivel documento.
   ''' </summary>
   Public NotInheritable Class Phase1DimensionDuplicateRegistry
-    ''' <summary>Desactivado temporalmente: el usuario quiere conservar todas las cotas creadas.</summary>
-    Public Const Enabled As Boolean = False
+    Public Shared ReadOnly Property Enabled As Boolean
+      Get
+        Return Phase1PlacementPreferences.SkipDuplicatesOnCreate
+      End Get
+    End Property
 
     Private ReadOnly _viewKeys As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
     Private ReadOnly _documentKeys As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)

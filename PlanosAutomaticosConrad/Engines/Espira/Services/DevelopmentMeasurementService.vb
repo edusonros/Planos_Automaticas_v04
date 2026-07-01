@@ -48,12 +48,18 @@ Namespace EspiraConrad_Automatizacion.Services
         Private Const MinimumValidLineLengthMm As Double = 1.0R
         Private Const MinimumOpeningAngleDeg As Double = 3.0R
         Private Const MaximumOpeningAngleDeg As Double = 60.0R
+        Private Const OpeningAngleToleranceFactorLow As Double = 0.55R
+        Private Const OpeningAngleToleranceFactorHigh As Double = 1.45R
+        Private Const OpeningAngleToleranceOffsetDeg As Double = 8.0R
         Private Const InnerDiameterWarningFactor As Double = 0.85R
         Private Const InnerDiameterDevelopedMaxFactor As Double = 1.2R
         Private Const MeasurementMarginM As Double = 0.05R
         Private Const MeasurementOutsideClearanceM As Double = 0.001R
 
         Private ReadOnly _log As LogService
+        Private _currentExpectedRadialWidthMm As Double
+        Private _currentExpectedOpeningAngleDeg As Double
+        Private _currentExpectedDevelopedInnerDiameterMm As Double
 
         Public Sub New(log As LogService)
             If log Is Nothing Then
@@ -89,14 +95,52 @@ Namespace EspiraConrad_Automatizacion.Services
                 }
             End If
 
+            BeginGeometryExpectationContext(input, result)
+
             Dim flatDVGeometry As FlatDVGeometryResult =
                 ExtractFlatDVGeometryFromDrawingView(measurementView,
                                                      selectedView.Sheet,
                                                      Sub(message As String) _log.Write(message))
 
             If Not flatDVGeometry.IsReliable Then
+                _log.Write("Geometría DVBSpline/DVLine no fiable; intentando fallback DVArc2d",
+                           "MEASURE", "FALLBACK_ARC", "TRY")
+
+                Dim flatArcGeometry As FlatArcGeometryResult =
+                    ExtractFlatViewArcGeometry(measurementView,
+                                               Sub(message As String) _log.Write(message))
+
+                If flatArcGeometry.IsReliable Then
+                    ValidateFlatArcMeasurement(flatArcGeometry, result.AnchoRadialMm)
+
+                    Dim measuredDataFromArc As CorteMeasuredData =
+                        CreateMeasuredData(flatArcGeometry.InnerDiameterMm,
+                                           flatArcGeometry.OpeningAngleDeg,
+                                           input,
+                                           result,
+                                           "DVArc2d")
+
+                    Return New DevelopmentMeasurementResult() With {
+                        .MeasurementView = measurementView,
+                        .MeasurementViewState = selectedView.OriginalState,
+                        .Data = measuredDataFromArc
+                    }
+                End If
+
+                Dim measuredDataFromCalc As CorteMeasuredData = Nothing
+                If TryCreateMeasuredDataFromCalculatedGeometry(input,
+                                                               result,
+                                                               flatDVGeometry.FailureReason,
+                                                               measuredDataFromCalc) Then
+                    Return New DevelopmentMeasurementResult() With {
+                        .MeasurementView = measurementView,
+                        .MeasurementViewState = selectedView.OriginalState,
+                        .Data = measuredDataFromCalc
+                    }
+                End If
+
                 TryDxfGeometryFallback()
-                FailMeasurement(flatDVGeometry.FailureReason)
+                FailMeasurement(BuildGeometryFailureMessage(flatDVGeometry.FailureReason, result))
             End If
 
             ValidateFlatDVMeasurement(flatDVGeometry,
@@ -213,6 +257,7 @@ Namespace EspiraConrad_Automatizacion.Services
                         info.GeometryArcs = audit.Arcs.Count
                         info.GeometryCircles = audit.Circles.Count
                         info.GeometryPoints = audit.ValidPoints.Count
+                        info.GeometrySplines = CountDvSplines(info.DrawingView)
 
                         _log.Write("View=" & info.ViewName &
                                    " Score=" & FormatNumber(info.GeometryScore) &
@@ -220,6 +265,7 @@ Namespace EspiraConrad_Automatizacion.Services
                                    " Lines=" & info.GeometryLines.ToString(CultureInfo.InvariantCulture) &
                                    " Arcs=" & info.GeometryArcs.ToString(CultureInfo.InvariantCulture) &
                                    " Circles=" & info.GeometryCircles.ToString(CultureInfo.InvariantCulture) &
+                                   " Splines=" & info.GeometrySplines.ToString(CultureInfo.InvariantCulture) &
                                    " Points=" & info.GeometryPoints.ToString(CultureInfo.InvariantCulture),
                                    "MEASURE_VIEW", "GEOM_SCORE", "INFO")
                         candidates.Add(info)
@@ -241,6 +287,13 @@ Namespace EspiraConrad_Automatizacion.Services
                                                       Sub(message As String) _log.Write(message))
             Dim selected As ViewCandidate =
                 candidates.FirstOrDefault(Function(candidate) IsSameDrawingView(candidate.DrawingView, selectedDrawingView))
+
+            If selected Is Nothing Then
+                _log.Write("Selección por posición de plantilla fallida; intentando heurística geométrica",
+                           "MEASURE_VIEW", "FLAT_SELECTED", "FALLBACK")
+                selected = SelectFlatDevelopmentViewByGeometry(candidates,
+                                                               Sub(message As String) _log.Write(message))
+            End If
 
             If selected Is Nothing Then
                 _log.Write("No se ha podido localizar la vista flat/desarrollada del PAR principal",
@@ -1036,6 +1089,103 @@ Namespace EspiraConrad_Automatizacion.Services
             Return selected.DrawingView
         End Function
 
+        Private Function SelectFlatDevelopmentViewByGeometry(candidates As IList(Of ViewCandidate),
+                                                           log As Action(Of String)) As ViewCandidate
+            If candidates Is Nothing OrElse candidates.Count = 0 Then
+                Return Nothing
+            End If
+
+            For Each candidate As ViewCandidate In candidates.OrderByDescending(Function(item) CalculateFlatViewSelectionScore(item))
+                log.Invoke("[MEASURE_VIEW][FLAT_GEOM_CANDIDATE] View=" & candidate.ViewName &
+                           " Score=" & FormatNumber(CalculateFlatViewSelectionScore(candidate)) &
+                           " Scale=" & FormatNumber(candidate.Scale) &
+                           " Center=(" & FormatNumber(candidate.CenterX) & "," & FormatNumber(candidate.CenterY) & ")" &
+                           " Size=(" & FormatNumber(candidate.Width) & "," & FormatNumber(candidate.Height) & ")" &
+                           " Splines=" & candidate.GeometrySplines.ToString(CultureInfo.InvariantCulture) &
+                           " Arcs=" & candidate.GeometryArcs.ToString(CultureInfo.InvariantCulture) &
+                           " Lines=" & candidate.GeometryLines.ToString(CultureInfo.InvariantCulture))
+            Next
+
+            Dim bestCandidate As ViewCandidate =
+                candidates.Where(Function(candidate) IsLikelyFlatDevelopmentView(candidate)).
+                           OrderByDescending(Function(candidate) CalculateFlatViewSelectionScore(candidate)).
+                           FirstOrDefault()
+
+            If bestCandidate Is Nothing Then
+                bestCandidate = candidates.OrderByDescending(Function(candidate) CalculateFlatViewSelectionScore(candidate)).
+                                         FirstOrDefault()
+            End If
+
+            If bestCandidate IsNot Nothing Then
+                log.Invoke("[MEASURE_VIEW][FLAT_SELECTED] View=" & bestCandidate.ViewName &
+                           " Reason=Heurística geométrica (splines/arcos/posición fuera de A4)" &
+                           " Score=" & FormatNumber(CalculateFlatViewSelectionScore(bestCandidate)))
+            End If
+
+            Return bestCandidate
+        End Function
+
+        Private Shared Function IsLikelyFlatDevelopmentView(candidate As ViewCandidate) As Boolean
+            If candidate Is Nothing Then
+                Return False
+            End If
+
+            If candidate.GeometrySplines >= 2 Then
+                Return True
+            End If
+
+            If candidate.GeometryArcs >= 2 AndAlso candidate.GeometryLines >= 2 Then
+                Return True
+            End If
+
+            If candidate.MinX > 0.29R OrElse candidate.CenterX > 0.29R Then
+                Return candidate.GeometrySplines > 0 OrElse
+                       candidate.GeometryArcs > 0 OrElse
+                       candidate.GeometryLines >= 2
+            End If
+
+            Return False
+        End Function
+
+        Private Shared Function CalculateFlatViewSelectionScore(candidate As ViewCandidate) As Double
+            If candidate Is Nothing Then
+                Return 0.0R
+            End If
+
+            Dim score As Double = candidate.GeometryScore
+            score += candidate.GeometrySplines * 25.0R
+            score += candidate.GeometryArcs * 8.0R
+            score += candidate.GeometryLines * 2.0R
+
+            If candidate.MinX > 0.29R OrElse candidate.CenterX > 0.29R Then
+                score += 60.0R
+            End If
+
+            If Math.Abs(candidate.Scale - 0.2R) <= 0.08R Then
+                score += 25.0R
+            End If
+
+            If Math.Abs(candidate.Scale - 0.4R) <= 0.05R AndAlso candidate.CenterX < 0.25R Then
+                score -= 120.0R
+            End If
+
+            Return score
+        End Function
+
+        Private Shared Function CountDvSplines(drawingView As SolidEdgeDraft.DrawingView) As Integer
+            If drawingView Is Nothing Then
+                Return 0
+            End If
+
+            Try
+                Dim splines As SolidEdgeDraft.DVBSplineCurves2d =
+                    CType(drawingView.DVBSplineCurves2d, SolidEdgeDraft.DVBSplineCurves2d)
+                Return splines.Count
+            Catch ex As Exception
+                Return 0
+            End Try
+        End Function
+
         Private Shared Function IsFlatTemplateCandidate(candidate As ViewCandidate,
                                                        generatedEspiraParPath As String) As Boolean
             If candidate Is Nothing Then
@@ -1043,11 +1193,10 @@ Namespace EspiraConrad_Automatizacion.Services
             End If
 
             Return IsSamePath(candidate.ModelPath, generatedEspiraParPath) AndAlso
-                   candidate.Scale >= 0.18R AndAlso
-                   candidate.Scale <= 0.22R AndAlso
-                   candidate.CenterX > 0.35R AndAlso
-                   candidate.CenterY > 0.25R AndAlso
-                   Math.Abs(candidate.Width - candidate.Height) < 0.05R
+                   candidate.Scale >= 0.12R AndAlso
+                   candidate.Scale <= 0.28R AndAlso
+                   candidate.CenterX > 0.29R AndAlso
+                   candidate.CenterY > 0.15R
         End Function
 
         Private Shared Function CalculateFlatTemplatePositionScore(candidate As ViewCandidate) As Double
@@ -1162,9 +1311,7 @@ Namespace EspiraConrad_Automatizacion.Services
             result.OpeningAngleDeg = CalculateOpeningAngleFromPairing(pairing)
             log.Invoke("[OPENING][ANGLE][CALC] AngleDeg=" & FormatNumber(result.OpeningAngleDeg))
 
-            If result.OpeningAngleDeg < MinimumOpeningAngleDeg OrElse
-               result.OpeningAngleDeg > MaximumOpeningAngleDeg OrElse
-               Math.Abs(result.OpeningAngleDeg - 180.0R) < 0.000001R Then
+            If Not IsOpeningAngleWithinTolerance(result.OpeningAngleDeg) Then
                 log.Invoke("[OPENING][ANGLE][ERROR] AngleDeg=" & FormatNumber(result.OpeningAngleDeg) &
                            " Motivo=Fuera de rango razonable")
                 result.IsReliable = False
@@ -1965,8 +2112,7 @@ Namespace EspiraConrad_Automatizacion.Services
                 FailMeasurement("Arcos interior/exterior incoherentes en la vista flat.")
             End If
 
-            If flatArcGeometry.OpeningAngleDeg < MinimumOpeningAngleDeg OrElse
-               flatArcGeometry.OpeningAngleDeg > MaximumOpeningAngleDeg Then
+            If Not IsOpeningAngleWithinTolerance(flatArcGeometry.OpeningAngleDeg) Then
                 _log.Write("Motivo=OpeningAngleDeg fuera de rango" &
                            " OpeningAngleDeg=" & FormatNumber(flatArcGeometry.OpeningAngleDeg),
                            "FLAT_MEASURE", "CHECK", "ERROR")
@@ -2029,9 +2175,7 @@ Namespace EspiraConrad_Automatizacion.Services
             result.OpeningAngleTotalDeg = CalculateOpeningAngleFromPairing(pairing)
             log.Invoke("[OPENING][ANGLE][CALC] AngleDeg=" & FormatNumber(result.OpeningAngleTotalDeg))
 
-            If result.OpeningAngleTotalDeg < MinimumOpeningAngleDeg OrElse
-               result.OpeningAngleTotalDeg > MaximumOpeningAngleDeg OrElse
-               Math.Abs(result.OpeningAngleTotalDeg - 180.0R) < 0.000001R Then
+            If Not IsOpeningAngleWithinTolerance(result.OpeningAngleTotalDeg) Then
                 log.Invoke("[OPENING][ANGLE][ERROR] AngleDeg=" & FormatNumber(result.OpeningAngleTotalDeg) &
                            " Motivo=Fuera de rango razonable")
                 result.IsReliable = False
@@ -2090,9 +2234,9 @@ Namespace EspiraConrad_Automatizacion.Services
                 log.Invoke("[DEBUG_SPLINE][METHOD][TRY] GetKeyPoint")
                 For index As Integer = 0 To Math.Max(0, keyPointCount - 1)
                     Try
-                        Dim x As Double = Double.NaN
-                        Dim y As Double = Double.NaN
-                        Dim z As Double = Double.NaN
+                        Dim x As Double = 0.0R
+                        Dim y As Double = 0.0R
+                        Dim z As Double = 0.0R
                         Dim keyPointType As SolidEdgeFramework.KeyPointType =
                             CType(0, SolidEdgeFramework.KeyPointType)
                         Dim handleType As Integer = 0
@@ -2111,8 +2255,8 @@ Namespace EspiraConrad_Automatizacion.Services
                 log.Invoke("[DEBUG_SPLINE][METHOD][TRY] GetNode")
                 For index As Integer = 0 To Math.Max(0, nodeCount - 1)
                     Try
-                        Dim x As Double = Double.NaN
-                        Dim y As Double = Double.NaN
+                        Dim x As Double = 0.0R
+                        Dim y As Double = 0.0R
                         selected.GetNode(CInt(index), x, y)
                         rawPoints.Add(New SheetPoint(x, y))
                         log.Invoke("[DEBUG_SPLINE][POINT] Method=GetNode Index=" &
@@ -2128,8 +2272,8 @@ Namespace EspiraConrad_Automatizacion.Services
                 log.Invoke("[DEBUG_SPLINE][METHOD][TRY] GetPole")
                 For index As Integer = 0 To Math.Max(0, Math.Min(poleCount - 1, 20))
                     Try
-                        Dim x As Double = Double.NaN
-                        Dim y As Double = Double.NaN
+                        Dim x As Double = 0.0R
+                        Dim y As Double = 0.0R
                         selected.GetPole(CInt(index), x, y)
                         rawPoints.Add(New SheetPoint(x, y))
                         log.Invoke("[DEBUG_SPLINE][POINT] Method=GetPole Index=" &
@@ -2168,10 +2312,10 @@ Namespace EspiraConrad_Automatizacion.Services
                 log.Invoke("[DEBUG_DVLINE][SELECTED] Name=" & name &
                            " KeyPointCount=" & keyPointCount.ToString(CultureInfo.InvariantCulture))
 
-                Dim startX As Double = Double.NaN
-                Dim startY As Double = Double.NaN
-                Dim endX As Double = Double.NaN
-                Dim endY As Double = Double.NaN
+                Dim startX As Double = 0.0R
+                Dim startY As Double = 0.0R
+                Dim endX As Double = 0.0R
+                Dim endY As Double = 0.0R
                 line.GetStartPoint(startX, startY)
                 line.GetEndPoint(endX, endY)
                 Dim lengthMm As Double = DistanceMm(New SheetPoint(startX, startY), New SheetPoint(endX, endY))
@@ -2256,6 +2400,18 @@ Namespace EspiraConrad_Automatizacion.Services
                                              log As Action(Of String))
             Dim before As Integer = curve.PointsSheet.Count
             Dim indexBase As String = ExtractDVSplineKeyPointsTyped(flatView, spline, curve, log)
+
+            If curve.PointsSheet.Count = before AndAlso curve.KeyPointCount > 0 Then
+                log.Invoke("[FLAT_DVBSPLINE][KEYPOINT][RETRY] Curve=" & curve.Name & " TryingLateBound")
+                indexBase = ExtractDVKeyPoints(flatView,
+                                               spline,
+                                               curve,
+                                               curve.KeyPointCount,
+                                               "FLAT_DVBSPLINE",
+                                               "KEYPOINT",
+                                               log)
+            End If
+
             Dim added As Integer = curve.PointsSheet.Count - before
 
             log.Invoke("[FLAT_DVBSPLINE][KEYPOINT][SUMMARY] Curve=" & curve.Name &
@@ -2269,6 +2425,19 @@ Namespace EspiraConrad_Automatizacion.Services
                                          log As Action(Of String))
             Dim before As Integer = curve.PointsSheet.Count
             Dim indexBase As String = ExtractDVSplineNodesTyped(flatView, spline, curve, log)
+
+            If curve.PointsSheet.Count = before AndAlso curve.NodeCount > 0 Then
+                log.Invoke("[FLAT_DVBSPLINE][NODE][RETRY] Curve=" & curve.Name & " TryingLateBound")
+                indexBase = ExtractDVIndexedXYPoints(flatView,
+                                                     spline,
+                                                     curve,
+                                                     "GetNode",
+                                                     curve.NodeCount,
+                                                     "FLAT_DVBSPLINE",
+                                                     "NODE",
+                                                     log)
+            End If
+
             Dim added As Integer = curve.PointsSheet.Count - before
             log.Invoke("[FLAT_DVBSPLINE][NODE][SUMMARY] Curve=" & curve.Name &
                        " Points=" & added.ToString(CultureInfo.InvariantCulture) &
@@ -2281,6 +2450,19 @@ Namespace EspiraConrad_Automatizacion.Services
                                          log As Action(Of String))
             Dim before As Integer = curve.PointsSheet.Count
             Dim indexBase As String = ExtractDVSplinePolesTyped(flatView, spline, curve, log)
+
+            If curve.PointsSheet.Count = before AndAlso curve.PoleCount > 0 Then
+                log.Invoke("[FLAT_DVBSPLINE][POLE][RETRY] Curve=" & curve.Name & " TryingLateBound")
+                indexBase = ExtractDVIndexedXYPoints(flatView,
+                                                     spline,
+                                                     curve,
+                                                     "GetPole",
+                                                     curve.PoleCount,
+                                                     "FLAT_DVBSPLINE",
+                                                     "POLE",
+                                                     log)
+            End If
+
             Dim added As Integer = curve.PointsSheet.Count - before
 
             If added > 0 Then
@@ -2333,9 +2515,9 @@ Namespace EspiraConrad_Automatizacion.Services
                            " Base=" & indexBase.ToString(CultureInfo.InvariantCulture))
 
                 Try
-                    Dim x As Double = Double.NaN
-                    Dim y As Double = Double.NaN
-                    Dim z As Double = Double.NaN
+                    Dim x As Double = 0.0R
+                    Dim y As Double = 0.0R
+                    Dim z As Double = 0.0R
                     Dim keyPointType As SolidEdgeFramework.KeyPointType =
                         CType(0, SolidEdgeFramework.KeyPointType)
                     Dim handleType As Integer = 0
@@ -2433,8 +2615,8 @@ Namespace EspiraConrad_Automatizacion.Services
                            " Base=" & indexBase.ToString(CultureInfo.InvariantCulture))
 
                 Try
-                    Dim x As Double = Double.NaN
-                    Dim y As Double = Double.NaN
+                    Dim x As Double = 0.0R
+                    Dim y As Double = 0.0R
 
                     If methodName = "GetNode" Then
                         spline.GetNode(CInt(index), x, y)
@@ -2770,10 +2952,10 @@ Namespace EspiraConrad_Automatizacion.Services
             log.Invoke("[FLAT_DVLINE][START_END][TRY] Index=" & curve.Index.ToString(CultureInfo.InvariantCulture))
 
             Try
-                Dim startRawX As Double = Double.NaN
-                Dim startRawY As Double = Double.NaN
-                Dim endRawX As Double = Double.NaN
-                Dim endRawY As Double = Double.NaN
+                Dim startRawX As Double = 0.0R
+                Dim startRawY As Double = 0.0R
+                Dim endRawX As Double = 0.0R
+                Dim endRawY As Double = 0.0R
                 line.GetStartPoint(startRawX, startRawY)
                 line.GetEndPoint(endRawX, endRawY)
 
@@ -2858,9 +3040,9 @@ Namespace EspiraConrad_Automatizacion.Services
                            " KeyPointIndex=" & index.ToString(CultureInfo.InvariantCulture))
 
                 Try
-                    Dim x As Double = Double.NaN
-                    Dim y As Double = Double.NaN
-                    Dim z As Double = Double.NaN
+                    Dim x As Double = 0.0R
+                    Dim y As Double = 0.0R
+                    Dim z As Double = 0.0R
                     Dim keyPointType As SolidEdgeFramework.KeyPointType =
                         CType(0, SolidEdgeFramework.KeyPointType)
                     Dim handleType As Integer = 0
@@ -2945,11 +3127,13 @@ Namespace EspiraConrad_Automatizacion.Services
                        " DistinctPoints=" & distinctPoints.ToString(CultureInfo.InvariantCulture) &
                        " MaxPairDistanceMm=" & FormatNumber(curve.MaxPairDistanceMm))
 
-            If distinctPoints < 2 OrElse curve.MaxPairDistanceMm < 1.0R Then
+            If distinctPoints < 2 OrElse curve.MaxPairDistanceMm < GetMinimumCurveSpanMm() Then
                 curve.IsValid = False
                 curve.FailureReason = "Todos los puntos devueltos son iguales o cero."
                 log.Invoke("[" & logPrefix & "][POINTS][INVALID] Curve=" & curve.Name &
-                           " Motivo=Todos los puntos devueltos son iguales o cero")
+                           " Motivo=Todos los puntos devueltos son iguales o cero" &
+                           " MinSpanMm=" & FormatNumber(GetMinimumCurveSpanMm()) &
+                           " MaxPairDistanceMm=" & FormatNumber(curve.MaxPairDistanceMm))
                 Return
             End If
 
@@ -3177,8 +3361,7 @@ Namespace EspiraConrad_Automatizacion.Services
                        " AnchoRadialMm=" & FormatNumber(expectedRadialWidthMm),
                        "INNER_HOLE", "DIAMETER", "CHECK", "OK")
 
-            If flatDVGeometry.OpeningAngleTotalDeg < MinimumOpeningAngleDeg OrElse
-               flatDVGeometry.OpeningAngleTotalDeg > MaximumOpeningAngleDeg Then
+            If Not IsOpeningAngleWithinTolerance(flatDVGeometry.OpeningAngleTotalDeg) Then
                 _log.Write("AngleDeg=" & FormatNumber(flatDVGeometry.OpeningAngleTotalDeg),
                            "OPENING", "ANGLE", "ERROR")
                 FailMeasurement("Ángulo de apertura medido por DV geometry fuera de rango.")
@@ -3281,9 +3464,7 @@ Namespace EspiraConrad_Automatizacion.Services
             result.OpeningAngleTotalDeg = CalculateOpeningAngleFromPairing(pairing)
             log.Invoke("[OPENING][ANGLE][CALC] AngleDeg=" & FormatNumber(result.OpeningAngleTotalDeg))
 
-            If result.OpeningAngleTotalDeg < MinimumOpeningAngleDeg OrElse
-               result.OpeningAngleTotalDeg > MaximumOpeningAngleDeg OrElse
-               Math.Abs(result.OpeningAngleTotalDeg - 180.0R) < 0.000001R Then
+            If Not IsOpeningAngleWithinTolerance(result.OpeningAngleTotalDeg) Then
                 log.Invoke("[OPENING][ANGLE][ERROR] AngleDeg=" & FormatNumber(result.OpeningAngleTotalDeg) &
                            " Motivo=Fuera de rango razonable")
                 result.IsReliable = False
@@ -3581,8 +3762,7 @@ Namespace EspiraConrad_Automatizacion.Services
                 FailMeasurement("Diámetro interior medido por splines/líneas incoherente.")
             End If
 
-            If flatSplineGeometry.OpeningAngleTotalDeg < MinimumOpeningAngleDeg OrElse
-               flatSplineGeometry.OpeningAngleTotalDeg > MaximumOpeningAngleDeg Then
+            If Not IsOpeningAngleWithinTolerance(flatSplineGeometry.OpeningAngleTotalDeg) Then
                 _log.Write("AngleDeg=" & FormatNumber(flatSplineGeometry.OpeningAngleTotalDeg),
                            "OPENING", "ANGLE", "ERROR")
                 FailMeasurement("Ángulo de apertura medido por splines/líneas fuera de rango.")
@@ -3647,7 +3827,9 @@ Namespace EspiraConrad_Automatizacion.Services
                 For j As Integer = i + 1 To candidates.Count - 1
                     Dim angleDeg As Double = CalculateUndirectedLineAngleDeg(candidates(i), candidates(j))
 
-                    If angleDeg < MinimumOpeningAngleDeg OrElse angleDeg > MaximumOpeningAngleDeg Then
+                    Dim angleLimits As Tuple(Of Double, Double) = GetOpeningAngleLimits(_currentExpectedOpeningAngleDeg)
+
+                    If angleDeg < angleLimits.Item1 OrElse angleDeg > angleLimits.Item2 Then
                         Continue For
                     End If
 
@@ -3815,6 +3997,14 @@ Namespace EspiraConrad_Automatizacion.Services
                 Return Nothing
             End If
 
+            If IsPointInsideDrawingViewRange(view, rawX, rawY) Then
+                Dim directSheetPoint As New SheetPoint(rawX, rawY)
+                log.Invoke("[COORD][SHEET_DIRECT] Source=" & source &
+                           " Raw=" & FormatRawPoint(rawX, rawY, rawZ) &
+                           " Sheet=" & FormatPoint(directSheetPoint))
+                Return directSheetPoint
+            End If
+
             Try
                 Dim sheetPoint As SheetPoint = ViewPointToSheetPoint(view, rawX, rawY)
                 Dim isInsideViewRange As Boolean = IsPointInsideDrawingViewRange(view, rawX, rawY)
@@ -3900,9 +4090,136 @@ Namespace EspiraConrad_Automatizacion.Services
             Return result
         End Function
 
+        Private Sub BeginGeometryExpectationContext(input As EspiraCalculationInput,
+                                                    result As EspiraCalculationResult)
+            _currentExpectedRadialWidthMm = If(result Is Nothing, 0.0R, result.AnchoRadialMm)
+            _currentExpectedOpeningAngleDeg = If(result Is Nothing, 0.0R, result.AnguloAperturaTotalDeg)
+            _currentExpectedDevelopedInnerDiameterMm =
+                If(result Is Nothing, 0.0R, result.DiametroInteriorDesarrolladoMm)
+
+            If input Is Nothing OrElse result Is Nothing Then
+                Return
+            End If
+
+            Dim limits As Tuple(Of Double, Double) = GetOpeningAngleLimits(_currentExpectedOpeningAngleDeg)
+
+            _log.Write("Dext=" & FormatNumber(input.DiametroExteriorMm) &
+                       " Dint=" & FormatNumber(input.DiametroInteriorMm) &
+                       " Paso=" & FormatNumber(input.PasoMm) &
+                       " Espesor=" & FormatNumber(input.EspesorChapaMm),
+                       "MEASURE", "GEOM_EXPECT", "INPUT")
+            _log.Write("AnchoRadialMm=" & FormatNumber(_currentExpectedRadialWidthMm) &
+                       " DiamInteriorDesarrolladoMm=" & FormatNumber(_currentExpectedDevelopedInnerDiameterMm) &
+                       " AnguloAperturaCalcDeg=" & FormatNumber(_currentExpectedOpeningAngleDeg) &
+                       " AnguloLimiteMinDeg=" & FormatNumber(limits.Item1) &
+                       " AnguloLimiteMaxDeg=" & FormatNumber(limits.Item2) &
+                       " MinCurveSpanMm=" & FormatNumber(GetMinimumCurveSpanMm()),
+                       "MEASURE", "GEOM_EXPECT", "CALC")
+
+            If Not IsOpeningAngleWithinTolerance(_currentExpectedOpeningAngleDeg) Then
+                _log.Write("El ángulo de apertura calculado queda fuera del rango fijo histórico (" &
+                           FormatNumber(MinimumOpeningAngleDeg) & "-" & FormatNumber(MaximumOpeningAngleDeg) &
+                           "°); se usará tolerancia adaptada al cálculo",
+                           "MEASURE", "GEOM_EXPECT", "WARN")
+            End If
+        End Sub
+
+        Private Function GetOpeningAngleLimits(expectedOpeningAngleDeg As Double) As Tuple(Of Double, Double)
+            If expectedOpeningAngleDeg <= 0.0R Then
+                Return Tuple.Create(MinimumOpeningAngleDeg, MaximumOpeningAngleDeg)
+            End If
+
+            Dim minAngle As Double =
+                Math.Max(MinimumOpeningAngleDeg, expectedOpeningAngleDeg * OpeningAngleToleranceFactorLow)
+            Dim maxAngle As Double =
+                Math.Min(175.0R, expectedOpeningAngleDeg * OpeningAngleToleranceFactorHigh + OpeningAngleToleranceOffsetDeg)
+
+            If maxAngle < minAngle + 1.0R Then
+                maxAngle = minAngle + 20.0R
+            End If
+
+            Return Tuple.Create(minAngle, maxAngle)
+        End Function
+
+        Private Function IsOpeningAngleWithinTolerance(angleDeg As Double) As Boolean
+            Dim limits As Tuple(Of Double, Double) = GetOpeningAngleLimits(_currentExpectedOpeningAngleDeg)
+
+            If angleDeg < limits.Item1 OrElse angleDeg > limits.Item2 Then
+                Return False
+            End If
+
+            If Math.Abs(angleDeg - 180.0R) < 0.000001R Then
+                Return False
+            End If
+
+            Return True
+        End Function
+
+        Private Function GetMinimumCurveSpanMm() As Double
+            If _currentExpectedRadialWidthMm <= 0.0R Then
+                Return MinimumValidLineLengthMm
+            End If
+
+            Return Math.Max(MinimumValidLineLengthMm, _currentExpectedRadialWidthMm * 0.02R)
+        End Function
+
+        Private Function TryCreateMeasuredDataFromCalculatedGeometry(input As EspiraCalculationInput,
+                                                                     result As EspiraCalculationResult,
+                                                                     failureReason As String,
+                                                                     ByRef measuredData As CorteMeasuredData) As Boolean
+            measuredData = Nothing
+
+            If input Is Nothing OrElse result Is Nothing Then
+                Return False
+            End If
+
+            If result.DiametroInteriorDesarrolladoMm <= 0.0R OrElse result.AnchoRadialMm <= 0.0R Then
+                Return False
+            End If
+
+            If Not IsOpeningAngleWithinTolerance(result.AnguloAperturaTotalDeg) Then
+                _log.Write("No se aplica fallback calculado; ángulo fuera de tolerancia AngleDeg=" &
+                           FormatNumber(result.AnguloAperturaTotalDeg),
+                           "MEASURE", "FALLBACK_CALC", "REJECT")
+                Return False
+            End If
+
+            _log.Write("MotivoDFT=" & failureReason, "MEASURE", "FALLBACK_CALC", "WARN")
+            _log.Write("InnerHoleDiameterMm=" & FormatNumber(result.DiametroInteriorDesarrolladoMm) &
+                       " OpeningAngleTotalDeg=" & FormatNumber(result.AnguloAperturaTotalDeg),
+                       "MEASURE", "FALLBACK_CALC", "USE")
+
+            measuredData = CreateMeasuredData(result.DiametroInteriorDesarrolladoMm,
+                                              result.AnguloAperturaTotalDeg,
+                                              input,
+                                              result,
+                                              "EspiraCalculator")
+            Return True
+        End Function
+
+        Private Function BuildGeometryFailureMessage(dftFailureReason As String,
+                                                     result As EspiraCalculationResult) As String
+            Dim builder As New System.Text.StringBuilder()
+            builder.Append(dftFailureReason)
+
+            If result IsNot Nothing AndAlso result.AnguloAperturaTotalDeg > MaximumOpeningAngleDeg Then
+                builder.Append(" Ángulo de apertura calculado=")
+                builder.Append(FormatNumber(result.AnguloAperturaTotalDeg))
+                builder.Append("°; supera el rango fijo histórico de ")
+                builder.Append(FormatNumber(MaximumOpeningAngleDeg))
+                builder.Append("°. Prueba reducir el paso o revisar diámetros.")
+            End If
+
+            Return builder.ToString()
+        End Function
+
         Private Sub ValidateOpeningAngle(angleDeg As Double)
-            If angleDeg < MinimumOpeningAngleDeg OrElse angleDeg > MaximumOpeningAngleDeg Then
-                _log.Write("Ángulo fuera de rango razonable AngleDeg=" & FormatNumber(angleDeg),
+            If Not IsOpeningAngleWithinTolerance(angleDeg) Then
+                Dim limits As Tuple(Of Double, Double) = GetOpeningAngleLimits(_currentExpectedOpeningAngleDeg)
+                _log.Write("Ángulo fuera de tolerancia AngleDeg=" & FormatNumber(angleDeg) &
+                           " Esperado=" & FormatNumber(_currentExpectedOpeningAngleDeg) &
+                           " LimiteMin=" & FormatNumber(limits.Item1) &
+                           " LimiteMax=" & FormatNumber(limits.Item2),
                            "OPENING", "ANGLE", "ERROR")
                 FailMeasurement("Ángulo de apertura fuera de rango razonable.")
             End If
@@ -4424,17 +4741,7 @@ Namespace EspiraConrad_Automatizacion.Services
         End Function
 
         Private Shared Function IsSamePath(path1 As String, path2 As String) As Boolean
-            If String.IsNullOrWhiteSpace(path1) OrElse String.IsNullOrWhiteSpace(path2) Then
-                Return False
-            End If
-
-            Try
-                Return String.Equals(Path.GetFullPath(path1),
-                                     Path.GetFullPath(path2),
-                                     StringComparison.OrdinalIgnoreCase)
-            Catch ex As Exception
-                Return String.Equals(path1, path2, StringComparison.OrdinalIgnoreCase)
-            End Try
+            Return EspiraPathHelper.AreEquivalentPaths(path1, path2)
         End Function
 
         Private Shared Function IsSameDrawingView(candidate As SolidEdgeDraft.DrawingView,
@@ -4658,6 +4965,7 @@ Namespace EspiraConrad_Automatizacion.Services
             Public Property GeometryArcs As Integer
             Public Property GeometryCircles As Integer
             Public Property GeometryPoints As Integer
+            Public Property GeometrySplines As Integer
             Public Property OriginalState As MeasurementViewState
 
             Public ReadOnly Property CenterX As Double

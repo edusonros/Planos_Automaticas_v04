@@ -89,9 +89,13 @@ Namespace Phase1Dimensioning
                                                logger As AppLogger,
                                                Optional acceptedDimensions As IList(Of Dimension) = Nothing,
                                                Optional allViews As IList(Of SdkDimensionViewInfo) = Nothing,
-                                               Optional principalViewName As String = Nothing) As Boolean
+                                               Optional principalViewName As String = Nothing,
+                                               Optional viewContexts As IList(Of Phase1ViewContext) = Nothing) As Boolean
       If dimObj Is Nothing OrElse view Is Nothing OrElse attempt Is Nothing Then
-        If attempt IsNot Nothing Then attempt.RejectReason = "DIM_NULL"
+        If attempt IsNot Nothing Then
+          attempt.RejectReason = "DIM_NULL"
+          attempt.RemovedByFilter = Phase1DimensionFilterCatalog.GetFilterLabel("DIM_NULL")
+        End If
         Return False
       End If
 
@@ -102,6 +106,8 @@ Namespace Phase1Dimensioning
       Dim trial As New SdkDimensionTrialRecord()
       SdkDimensionPostPlacementHelper.TryUpdateStatus(dimObj)
       SdkDrawingViewCoordinateTransform.EvaluateCreatedDimensionRange(dimObj, view, trial)
+      Phase1DimensionTrackEngancheLogger.LogEnganche(dimObj, attempt, "CREATE", logger)
+      Phase1DimensionPlacementAudit.LogSnapshot("POST_CREATE", attempt.RuleName, attempt.ViewName, dimObj, logger)
 
       Dim state = DimensionPlacementService.DiagnoseCreatedDimensionState(dimObj)
       attempt.Connected = (state = DimensionCreationState.Connected)
@@ -123,89 +129,60 @@ Namespace Phase1Dimensioning
       Dim isChainRule = attempt.RuleId = Phase1MatrixRuleId.HoleChainHorizontal OrElse
                         attempt.RuleId = Phase1MatrixRuleId.HoleChainVertical
 
+      Dim viewCtx = Phase1DimensionViewPolicy.TryGetContext(viewContexts, view)
+      Dim placementRole = Phase1ViewPlacementProfile.ResolveRole(viewCtx, viewContexts)
+
       If trial.DimRangeRawSafe AndAlso Not trial.DimRangeSheetSafe Then
         attempt.Notes = If(attempt.Notes, "") & " dimRangeCoord=raw_not_sheet"
         attempt.PlacementStatus = "Suspect"
-        attempt.Accepted = False
-        attempt.RejectReason = "REJECT_RAW_NOT_SHEET"
-        DimensionPlacementService.TryDeleteDimension(dimObj)
-        logger?.Warn("[PHASE1][REJECT_RAW] view=" & attempt.ViewName & " rule=" & attempt.RuleName)
-        Return False
+        Return RejectAndDelete(dimObj, attempt, "REJECT_RAW_NOT_SHEET", logger)
       End If
 
       ' Cotas no-total ni cadena: rechazo temprano por senal insegura (zona protegida, etc.).
       If Not isTotalRule AndAlso Not isChainRule AndAlso
          IsUnsafeSignal(attempt.ProximityMode, attempt.PlacementStatus, attempt.SheetSafe, attempt.Notes) Then
-        attempt.Accepted = False
-        attempt.RejectReason = "REJECT_UNSAFE"
-        DimensionPlacementService.TryDeleteDimension(dimObj)
-        logger?.Warn("[PHASE1][REJECT_UNSAFE] view=" & attempt.ViewName & " rule=" & attempt.RuleName & " notes=" & If(attempt.Notes, ""))
-        Return False
+        Return RejectAndDelete(dimObj, attempt, "REJECT_UNSAFE", logger, "placement=" & If(attempt.PlacementStatus, ""))
       End If
 
       If Not attempt.Connected OrElse Not attempt.Visible OrElse trial.DimRangeDegenerate Then
-        attempt.Accepted = False
-        attempt.RejectReason = "REJECT_POST_VALIDATION"
-        DimensionPlacementService.TryDeleteDimension(dimObj)
-        logger?.Warn("[PHASE1][REJECT_POST] view=" & attempt.ViewName & " rule=" & attempt.RuleName)
-        Return False
+        Return RejectAndDelete(dimObj, attempt, "REJECT_POST_VALIDATION", logger,
+                               "connected=" & attempt.Connected.ToString() &
+                               " visible=" & attempt.Visible.ToString() &
+                               " degenerate=" & trial.DimRangeDegenerate.ToString())
       End If
 
       If IntersectsProtectedZone(trial.DimRangeMinX, trial.DimRangeMinY, trial.DimRangeMaxX, trial.DimRangeMaxY, protectedZones) Then
-        attempt.Accepted = False
-        attempt.RejectReason = "REJECT_PROTECTED_ZONE"
-        DimensionPlacementService.TryDeleteDimension(dimObj)
-        logger?.Warn("[PHASE1][REJECT_ZONE] view=" & attempt.ViewName & " rule=" & attempt.RuleName)
-        Return False
+        Return RejectAndDelete(dimObj, attempt, "REJECT_PROTECTED_ZONE", logger)
       End If
 
-      If isChainRule Then
-        Dim isHorizontal = attempt.RuleId = Phase1MatrixRuleId.HoleChainHorizontal
-        Phase1TotalPlacementHelper.EnsureChainDimensionOutsidePiece(
-            dimObj, view, If(isHorizontal, "H", "V"), attempt.RuleName, logger)
-        SdkDimensionPostPlacementHelper.TryUpdateStatus(dimObj)
-        SdkDrawingViewCoordinateTransform.EvaluateCreatedDimensionRange(dimObj, view, trial)
-
-        If trial.DimRangeRawSafe AndAlso Not trial.DimRangeSheetSafe Then
-          attempt.Notes = If(attempt.Notes, "") & " dimRangeCoord=raw_not_sheet"
-          attempt.Accepted = False
-          attempt.RejectReason = "REJECT_RAW_NOT_SHEET"
-          DimensionPlacementService.TryDeleteDimension(dimObj)
-          logger?.Warn("[PHASE1][REJECT_RAW] view=" & attempt.ViewName & " rule=" & attempt.RuleName)
-          Return False
-        End If
-
-        If Phase1TotalPlacementHelper.IsTotalInsidePiece(
-            trial.DimRangeMinX, trial.DimRangeMinY, trial.DimRangeMaxX, trial.DimRangeMaxY, view, isHorizontal, dimObj) Then
-          attempt.PlacementStatus = "Suspect"
-          attempt.Notes = If(attempt.Notes, "") & " dim_inside_piece_kept"
-          logger?.Warn("[PHASE1][OUTSIDE][KEEP] view=" & attempt.ViewName & " rule=" & attempt.RuleName)
-        End If
-      ElseIf isTotalRule Then
-        If Phase1TotalPlacementHelper.IsTotalInsidePiece(
-            trial.DimRangeMinX, trial.DimRangeMinY, trial.DimRangeMaxX, trial.DimRangeMaxY, view,
-            attempt.RuleId = Phase1MatrixRuleId.TotalHorizontalSpanX, dimObj) Then
-          attempt.PlacementStatus = "Suspect"
-          attempt.Notes = If(attempt.Notes, "") & " dim_inside_piece_kept"
-          logger?.Warn("[PHASE1][OUTSIDE][KEEP] view=" & attempt.ViewName & " rule=" & attempt.RuleName)
-        End If
+      If Phase1PlacementPreferences.RemoveBelowPieceHorizontalDimensions AndAlso
+         Phase1ViewPlacementProfile.ShouldApplyBelowPieceFilter(placementRole) AndAlso
+         (attempt.RuleId = Phase1MatrixRuleId.TotalHorizontalSpanX OrElse
+          attempt.RuleId = Phase1MatrixRuleId.HoleChainHorizontal) AndAlso
+         Phase1TotalPlacementHelper.IsHorizontalDimensionBelowPiece(
+             trial.DimRangeMinX, trial.DimRangeMinY, trial.DimRangeMaxX, trial.DimRangeMaxY, view, dimObj) Then
+        Return RejectAndDelete(dimObj, attempt, "REJECT_BELOW_PIECE", logger,
+                               "dimLineY below pieceMinY")
       End If
 
-      If isTotalRule OrElse isChainRule Then
-        Dim pieceMinX As Double, pieceMinY As Double, pieceMaxX As Double, pieceMaxY As Double
-        If Phase1TotalPlacementHelper.TryResolvePieceBBox(view, logger, pieceMinX, pieceMinY, pieceMaxX, pieceMaxY) Then
-          Dim spanMeters = DimensionPlacementService.NormalizeGeometrySpanToMeters(
-              Math.Max(pieceMaxX - pieceMinX, pieceMaxY - pieceMinY))
-          Dim track = DimensionPlacementService.TryReadTrackDistance(dimObj)
-          If Not DimensionPlacementService.IsReasonableTotalTrackDistance(track, spanMeters) Then
-            attempt.Accepted = False
-            attempt.RejectReason = "REJECT_TRACK_ABSURD"
-            attempt.Notes = If(attempt.Notes, "") & " track=" & Fmt(track)
-            DimensionPlacementService.TryDeleteDimension(dimObj)
-            logger?.Warn("[PHASE1][REJECT_TRACK] view=" & attempt.ViewName & " rule=" & attempt.RuleName & " track=" & Fmt(track))
-            Return False
-          End If
-        End If
+      If Phase1PlacementPreferences.RemoveRightOfPieceVerticalDimensions AndAlso
+         Phase1ViewPlacementProfile.ShouldApplyRightOfPieceFilter(placementRole) AndAlso
+         (attempt.RuleId = Phase1MatrixRuleId.TotalVerticalSpanY OrElse
+          attempt.RuleId = Phase1MatrixRuleId.HoleChainVertical) AndAlso
+         Phase1TotalPlacementHelper.IsVerticalDimensionRightOfPiece(
+             trial.DimRangeMinX, trial.DimRangeMinY, trial.DimRangeMaxX, trial.DimRangeMaxY, view, dimObj) Then
+        Return RejectAndDelete(dimObj, attempt, "REJECT_RIGHT_OF_PIECE", logger,
+                               "dimLineX right of pieceMaxX")
+      End If
+
+      If Phase1PlacementPreferences.RemoveInsidePieceVerticalDimensions AndAlso
+         Phase1ViewPlacementProfile.ShouldApplyInsideVerticalFilter(placementRole) AndAlso
+         (attempt.RuleId = Phase1MatrixRuleId.TotalVerticalSpanY OrElse
+          attempt.RuleId = Phase1MatrixRuleId.HoleChainVertical) AndAlso
+         Phase1TotalPlacementHelper.IsVerticalDimensionInsidePiece(
+             trial.DimRangeMinX, trial.DimRangeMinY, trial.DimRangeMaxX, trial.DimRangeMaxY, view, dimObj) Then
+        Return RejectAndDelete(dimObj, attempt, "REJECT_INSIDE_PIECE", logger,
+                               "dimLineX inside piece envelope")
       End If
 
       If Not Double.IsNaN(attempt.ExpectedModelValue) Then
@@ -242,25 +219,37 @@ Namespace Phase1Dimensioning
         End If
 
         If Not valueOk Then
-          attempt.Accepted = False
-          DimensionPlacementService.TryDeleteDimension(dimObj)
-          logger?.Warn("[PHASE1][REJECT_VALUE] view=" & attempt.ViewName &
-                       " rule=" & attempt.RuleName &
-                       " value=" & Fmt(attempt.CreatedValue) &
-                       " expected=" & Fmt(attempt.ExpectedModelValue) &
-                       " reason=" & attempt.RejectReason)
-          Return False
+          Dim filterCode As String = If(String.IsNullOrWhiteSpace(attempt.RejectReason), "REJECT_VALUE_DELTA", attempt.RejectReason)
+          Return RejectAndDelete(dimObj, attempt, filterCode, logger)
         End If
       End If
 
       attempt.Accepted = True
       attempt.RejectReason = String.Empty
+      attempt.RemovedByFilter = String.Empty
+      Phase1DimensionTrackEngancheLogger.LogEnganche(dimObj, attempt, "ACCEPT", logger)
+      Phase1DimensionPlacementAudit.LogSnapshot("POST_ACCEPT", attempt.RuleName, attempt.ViewName, dimObj, logger)
       If acceptedDimensions IsNot Nothing Then acceptedDimensions.Add(dimObj)
       logger?.Log("[PHASE1][ACCEPT] view=" & attempt.ViewName &
                   " rule=" & attempt.RuleName &
                   " method=" & attempt.MethodName &
-                  " value=" & Fmt(attempt.CreatedValue))
+                  " value=" & Fmt(attempt.CreatedValue) &
+                  " track_mm=" & FmtMetersAsMm(attempt.TrackDistanceMeters))
       Return True
+    End Function
+
+    Private Shared Function RejectAndDelete(dimObj As Dimension,
+                                            attempt As Phase1DimensionAttempt,
+                                            filterCode As String,
+                                            logger As AppLogger,
+                                            Optional extraDetail As String = Nothing) As Boolean
+      attempt.Accepted = False
+      If dimObj IsNot Nothing Then
+        Phase1DimensionTrackEngancheLogger.LogEnganche(dimObj, attempt, "REJECT", logger)
+      End If
+      DimensionPlacementService.TryDeleteDimension(dimObj)
+      Phase1DimensionFilterCatalog.LogDeletedByFilter(logger, attempt, filterCode, extraDetail)
+      Return False
     End Function
 
     Public Shared Function ApplyBlueColorBatch(acceptedDimensions As IList(Of Dimension), logger As AppLogger) As Integer
@@ -369,6 +358,11 @@ Namespace Phase1Dimensioning
     Private Shared Function Fmt(value As Double) As String
       If Double.IsNaN(value) Then Return "NaN"
       Return value.ToString("0.######", CultureInfo.InvariantCulture)
+    End Function
+
+    Private Shared Function FmtMetersAsMm(meters As Double) As String
+      If Double.IsNaN(meters) Then Return "NaN"
+      Return (meters * 1000.0R).ToString("0.###", CultureInfo.InvariantCulture)
     End Function
   End Class
 

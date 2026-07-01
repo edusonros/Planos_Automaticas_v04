@@ -27,6 +27,7 @@ Namespace Phase1Dimensioning
                                                        acceptedDimensions As IList(Of Dimension),
                                                        principalViewName As String,
                                                        logger As AppLogger)
+      If Not Phase1PlacementPreferences.EnableViewCorridorAdjustment Then Return
       If allViews Is Nothing OrElse acceptedDimensions Is Nothing OrElse acceptedDimensions.Count = 0 Then Return
 
       logger?.Log("[PHASE1][CORRIDOR][POST] dims=" & acceptedDimensions.Count.ToString(CultureInfo.InvariantCulture))
@@ -104,7 +105,9 @@ Namespace Phase1Dimensioning
                                                sourceViewName As String,
                                                principalViewName As String) As Boolean
       If view Is Nothing OrElse view.ViewObject Is Nothing Then Return False
-      If view.IsIsometric OrElse Not view.IsDimensionable Then Return False
+      If view.IsIsometric Then Return False
+      ' Nunca mover vistas acotables: arrastra cotas fuera de la hoja.
+      If view.IsDimensionable Then Return False
       If String.Equals(view.ViewName, sourceViewName, StringComparison.OrdinalIgnoreCase) Then Return False
       If String.Equals(view.ViewName, principalViewName, StringComparison.OrdinalIgnoreCase) Then Return False
       Return True

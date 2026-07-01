@@ -22,7 +22,13 @@ Public Class Form1
     Private _mainViewsScaleStepOffset As Integer
     Private _centerSpacingStepOffset As Integer
     Private chkConfigDarkMode As CheckBox
+    Private btnToggleUiTheme As Button
     Private _configurationThemeGroup As GroupBox
+    Private _workContextGroup As GroupBox
+    Private cmbWorkContext As ComboBox
+    Private txtWorkContextOutputRoot As TextBox
+    Private _loadingWorkContextCombo As Boolean
+    Private _resolvingDimensionDftSelection As Boolean
 
     Private ReadOnly _progressUiTimer As New System.Windows.Forms.Timer() With {.Interval = 1000}
     Private _progressOperationStopwatch As Stopwatch
@@ -86,7 +92,6 @@ Public Class Form1
     Private txtMetadataNumero As TextBox
     Private txtMetadataCantidad As TextBox
     Private txtMetadataNombreArchivo As TextBox
-    Private txtMetadataDenominacion As TextBox
     Private txtMetadataL As TextBox
     Private txtMetadataH As TextBox
     Private txtMetadataD As TextBox
@@ -104,7 +109,6 @@ Public Class Form1
     Private lblMetadataNumeroSource As Label
     Private lblMetadataCantidadSource As Label
     Private lblMetadataNombreArchivoSource As Label
-    Private lblMetadataDenominacionSource As Label
     Private lblMetadataLhdSource As Label
     Private lblMetadataHSource As Label
     Private lblMetadataDSource As Label
@@ -136,14 +140,20 @@ Public Class Form1
     Private _laserCurrentItemIndex As Integer
     Private _laserTotalItems As Integer
     Private _laserCurrentItemName As String = String.Empty
+    Private _laserScannedAsmPaths As New List(Of String)()
     Private txtLaserInputPath As TextBox
     Private btnLaserSelectInput As Button
+    Private btnLaserRemoveAsm As Button
+    Private btnLaserClearAsm As Button
+    Private lstLaserAsmPaths As ListBox
     Private lblLaserInputTypeValue As Label
     Private txtLaserOutputFolder As TextBox
     Private btnLaserSelectOutput As Button
+    Private _laserOutputFolderSelectedManually As Boolean
     Private btnLaserScanInput As Button
     Private btnLaserPrepareDocs As Button
     Private btnLaserFillMaterial As Button
+    Private btnLaserIncludeCommon As Button
     Private dgvLaserPieces As DataGridView
     Private progressLaser As ProgressBar
     Private lblLaserStatus As Label
@@ -161,6 +171,10 @@ Public Class Form1
     Private btnRunIntersectionGeometryStudy As Button
     Private btnRunSdkDimensionMethodLab As Button
     Private btnRunPhase1DimensionMatrix As Button
+    Private txtDimensionOutputFolder As TextBox
+    Private btnSelectDimensionOutputFolder As Button
+    Private lblDimensionOutputFolder As Label
+    Private _dimensionOutputFolderSelectedManually As Boolean
     Private btnDeleteDraftDimensions As Button
     Private _tabEspira As TabPage
     Private _espiraEmbeddedForm As EspiraConrad_Automatizacion.MainForm
@@ -174,6 +188,7 @@ Public Class Form1
     Private btnCenterSpacingUp As Button
     Private lblMainViewsScaleStatus As Label
     Private lblCenterSpacingStatus As Label
+    Private btnAnalyzeDft As Button
 
     Private Sub Form1_Load(sender As Object, e As EventArgs) Handles MyBase.Load
         Me.StartPosition = FormStartPosition.Manual
@@ -186,14 +201,18 @@ Public Class Form1
         AddHandler _progressUiTimer.Tick, AddressOf HandleProgressUiTimerTick
         AddHandler _assemblyBatchUiTimer.Tick, AddressOf HandleAssemblyBatchUiTimerTick
         AddHandler _metadataUiTimer.Tick, AddressOf HandleMetadataUiTimerTick
+        AddHandler tabMain.SelectedIndexChanged, AddressOf HandleMainTabSelectedIndexChanged
         InitializeAssemblyBatchTab()
         InitializeLaserCutTab()
         InitializeMetadataTabVisual()
         InitializeConfigurationExtensions()
+        InitializeWorkContextControls()
+        ApplyActiveWorkContext("startup")
         InitializeEspiraTab()
         InitializeProgressMirrors()
         InitializeViewAdjustmentControls()
         InitializeWelcomeScreen()
+        InitializeThemeToggleButton()
 
         WarnIfMissingDefaultTemplate("Plantilla A3", AppDefaults.DefaultA3Template)
         WarnIfMissingDefaultTemplate("Plantilla A4", AppDefaults.DefaultA4Template)
@@ -204,14 +223,70 @@ Public Class Form1
     End Sub
 
     Private Sub ApplyCurrentUiTheme()
-        Dim darkMode = If(chkConfigDarkMode Is Nothing, UiThemePreferences.IsDarkModeEnabled(), chkConfigDarkMode.Checked)
+        Dim darkMode = IsDarkModeActive()
         UiThemeService.Apply(Me, darkMode)
+        RefreshThemeToggleButton()
+        If btnToggleUiTheme IsNot Nothing Then
+            btnToggleUiTheme.BringToFront()
+        End If
+    End Sub
+
+    Private Function IsDarkModeActive() As Boolean
+        Return If(chkConfigDarkMode Is Nothing, UiThemePreferences.IsDarkModeEnabled(), chkConfigDarkMode.Checked)
+    End Function
+
+    Private Sub SetDarkModeEnabled(darkMode As Boolean)
+        UiThemePreferences.SaveDarkModeEnabled(darkMode)
+        If chkConfigDarkMode IsNot Nothing Then
+            RemoveHandler chkConfigDarkMode.CheckedChanged, AddressOf HandleDarkModeToggle
+            chkConfigDarkMode.Checked = darkMode
+            AddHandler chkConfigDarkMode.CheckedChanged, AddressOf HandleDarkModeToggle
+        End If
+        ApplyCurrentUiTheme()
     End Sub
 
     Private Sub HandleDarkModeToggle(sender As Object, e As EventArgs)
         If chkConfigDarkMode Is Nothing Then Return
         UiThemePreferences.SaveDarkModeEnabled(chkConfigDarkMode.Checked)
         ApplyCurrentUiTheme()
+    End Sub
+
+    Private Sub InitializeThemeToggleButton()
+        If btnToggleUiTheme IsNot Nothing Then Return
+
+        btnToggleUiTheme = New Button() With {
+            .Name = "btnToggleUiTheme",
+            .Size = New Size(52, 24),
+            .FlatStyle = FlatStyle.Flat,
+            .TabStop = False,
+            .Cursor = Cursors.Hand,
+            .Font = New Font("Segoe UI", 8.25F, FontStyle.Regular)
+        }
+        btnToggleUiTheme.FlatAppearance.BorderSize = 1
+        AddHandler btnToggleUiTheme.Click, AddressOf HandleThemeToggleButtonClick
+        AddHandler Resize, AddressOf PositionThemeToggleButton
+
+        Controls.Add(btnToggleUiTheme)
+        PositionThemeToggleButton(Me, EventArgs.Empty)
+        RefreshThemeToggleButton()
+        btnToggleUiTheme.BringToFront()
+    End Sub
+
+    Private Sub PositionThemeToggleButton(sender As Object, e As EventArgs)
+        If btnToggleUiTheme Is Nothing Then Return
+        btnToggleUiTheme.Location = New Point(
+            Math.Max(8, ClientSize.Width - btnToggleUiTheme.Width - 10),
+            Math.Max(8, ClientSize.Height - btnToggleUiTheme.Height - 10))
+    End Sub
+
+    Private Sub HandleThemeToggleButtonClick(sender As Object, e As EventArgs)
+        SetDarkModeEnabled(Not IsDarkModeActive())
+    End Sub
+
+    Private Sub RefreshThemeToggleButton()
+        If btnToggleUiTheme Is Nothing Then Return
+        Dim darkMode = IsDarkModeActive()
+        btnToggleUiTheme.Text = If(darkMode, "Claro", "Oscuro")
     End Sub
 
     Private Sub InitializeViewAdjustmentControls()
@@ -500,6 +575,8 @@ Public Class Form1
 
             If index = modelPaths.Count - 1 AndAlso Not String.IsNullOrWhiteSpace(result.OutputDftPath) Then
                 txtDraftOutputPreview.Text = result.OutputDftPath
+                SetSelectedDimensionDftPaths(New String() {result.OutputDftPath})
+                SyncMetadataDftPathFromWorkspace(result.OutputDftPath)
             End If
 
             AppendResultToLog(result)
@@ -510,6 +587,9 @@ Public Class Form1
                 successCount += 1
                 If Not String.IsNullOrWhiteSpace(result.OutputDftPath) Then
                     lastSuccessfulOutputPath = result.OutputDftPath
+                End If
+                If Not String.IsNullOrWhiteSpace(result.OutputDftPath) Then
+                    TryRunPostViewsPipeline(result.OutputDftPath, modelPath, AddressOf AppendLog, batchMode:=True)
                 End If
             End If
         Next
@@ -1895,6 +1975,105 @@ Public Class Form1
         End Try
     End Function
 
+    Private Function ConfirmPostViewsPipeline(dftPath As String) As Boolean
+        Dim fileLabel As String = If(String.IsNullOrWhiteSpace(dftPath), "(sin ruta)", Path.GetFileName(dftPath))
+        Dim message As String =
+            "Vistas creadas correctamente en:" & Environment.NewLine &
+            fileLabel & Environment.NewLine & Environment.NewLine &
+            "¿Continuar con el proceso completo?" & Environment.NewLine &
+            "  • Acotación (Matriz Fase 1)" & Environment.NewLine &
+            "  • Propiedades PART LIST" & Environment.NewLine &
+            "  • Cajetín"
+
+        Return MessageBox.Show(Me, message, "Continuar después de vistas", MessageBoxButtons.YesNo, MessageBoxIcon.Question) = DialogResult.Yes
+    End Function
+
+    ''' <summary>Tras vistas: ejecuta Fase 1 + PART LIST + cajetín. En batchMode no pregunta ni abre cada DFT.</summary>
+    Private Function TryRunPostViewsPipeline(dftPath As String,
+                                           modelPath As String,
+                                           log As Action(Of String),
+                                           Optional batchMode As Boolean = False) As Boolean
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then Return False
+        Dim writeLog As Action(Of String) = If(log, AddressOf AppendLog)
+
+        If Not batchMode AndAlso Not ConfirmPostViewsPipeline(dftPath) Then
+            writeLog("[POST_VIEWS][SKIP] Usuario eligió no continuar con acotación y metadatos.")
+            Return False
+        End If
+
+        If batchMode Then
+            writeLog("[POST_VIEWS][BATCH] Continuación automática (sin diálogo) para " & Path.GetFileName(dftPath))
+        End If
+
+        writeLog("[POST_VIEWS][START] Pipeline: vistas OK → Fase 1 + PART LIST + cajetín")
+        writeLog("[POST_VIEWS][DFT] " & dftPath)
+
+        SetSelectedDimensionDftPaths(New String() {dftPath})
+        SyncMetadataDftPathFromWorkspace(dftPath)
+        ApplyMetadataMemoryToEmptyUi(applyCajetin:=True, applyPartList:=True)
+
+        Dim workingPath As String = PrepareDimensionDftForSession(dftPath, writeLog)
+        Dim metadataInput As DrawingMetadataInput = BuildMetadataFromUi()
+        Dim fallbackModelPath As String = modelPath
+        If String.IsNullOrWhiteSpace(fallbackModelPath) OrElse Not File.Exists(fallbackModelPath) Then
+            fallbackModelPath = GetPreferredMetadataModelPath()
+        End If
+
+        Dim pipelineOk As Boolean = StaComInvoker.RunSynchronously(
+            Function()
+                Dim phaseLogger As New AppLogger(Sub(m) writeLog(m))
+                Dim docResult = RunPhase1WithDraft(workingPath,
+                    Function(draft)
+                        writeLog("[POST_VIEWS][PHASE1] Iniciando Matriz Fase 1...")
+                        Dim engine As New Phase1DimensionMatrixEngine(phaseLogger)
+                        Return engine.Run(draft, workingPath)
+                    End Function,
+                    writeLog)
+
+                If docResult Is Nothing OrElse Not docResult.Processed Then
+                    writeLog("[POST_VIEWS][PHASE1][WARN] La acotación no finalizó correctamente.")
+                    Return False
+                End If
+
+                writeLog("[POST_VIEWS][PHASE1][OK] accepted=" & docResult.DimensionsAccepted.ToString(CultureInfo.InvariantCulture) &
+                         " rejected=" & docResult.DimensionsRejected.ToString(CultureInfo.InvariantCulture))
+
+                writeLog("[POST_VIEWS][METADATA] Aplicando PART LIST y cajetín desde la pestaña Metadatos...")
+                Dim metaLogger As New AppLogger(Sub(m) writeLog(m))
+                Dim metaOk As Boolean = DrawingMetadataService.ApplyMetadataToDraftAndLinkedModel(
+                    workingPath,
+                    metadataInput,
+                    fallbackModelPath,
+                    True,
+                    metaLogger)
+
+                If metaOk Then
+                    writeLog("[POST_VIEWS][METADATA][OK]")
+                Else
+                    writeLog("[POST_VIEWS][METADATA][WARN] Revisa el log de metadatos.")
+                End If
+
+                Return metaOk
+            End Function)
+
+        If pipelineOk Then
+            Dim refreshed As DrawingMetadataInput = Nothing
+            Dim reloadLogger As New AppLogger(Sub(m) writeLog(m))
+            If DrawingMetadataService.TryLoadMetadataFromDraftPath(workingPath, False, reloadLogger, refreshed) AndAlso refreshed IsNot Nothing Then
+                ApplyMetadataToUi(refreshed)
+            End If
+            SaveMetadataMemoryFromUi("post_views_pipeline")
+            If Not batchMode Then
+                OpenProcessedDraft(workingPath, writeLog)
+            End If
+            writeLog("[POST_VIEWS][OK] Pipeline completado.")
+        Else
+            writeLog("[POST_VIEWS][FAIL] Pipeline incompleto.")
+        End If
+
+        Return pipelineOk
+    End Function
+
     Private Function CreateHybridDimensioningEngine() As CleanDimensioningEngineV1
         Return New CleanDimensioningEngineV1(AddressOf AppendDimensionLog) With {
             .EnableHybridEnrichment = True,
@@ -2048,24 +2227,40 @@ Public Class Form1
     End Sub
 
     Private Function GetSelectedDimensionDftPaths() As List(Of String)
-        Dim summary As String = BuildDimensionDftSelectionSummary(_selectedDimensionDftPaths)
-        Dim rawText As String = txtDimensionDftPath.Text.Trim()
-
-        If Not String.Equals(rawText, summary, StringComparison.Ordinal) Then
-            _selectedDimensionDftPaths = ParseDimensionDftSelection(rawText)
+        If _resolvingDimensionDftSelection Then
+            Return New List(Of String)(_selectedDimensionDftPaths)
         End If
 
-        Dim validPaths = _selectedDimensionDftPaths.
-            Where(Function(path) Not String.IsNullOrWhiteSpace(path) AndAlso File.Exists(path)).
-            Distinct(StringComparer.OrdinalIgnoreCase).
-            ToList()
+        _resolvingDimensionDftSelection = True
+        Try
+            Dim summary As String = BuildDimensionDftSelectionSummary(_selectedDimensionDftPaths)
+            Dim rawText As String = txtDimensionDftPath.Text.Trim()
 
-        If validPaths.Count = 0 AndAlso File.Exists(txtDraftOutputPreview.Text.Trim()) Then
-            validPaths.Add(txtDraftOutputPreview.Text.Trim())
-        End If
+            If Not String.Equals(rawText, summary, StringComparison.Ordinal) Then
+                _selectedDimensionDftPaths = ParseDimensionDftSelection(rawText)
+            End If
 
-        SetSelectedDimensionDftPaths(validPaths)
-        Return New List(Of String)(validPaths)
+            Dim validPaths = _selectedDimensionDftPaths.
+                Where(Function(path) Not String.IsNullOrWhiteSpace(path) AndAlso File.Exists(path)).
+                Distinct(StringComparer.OrdinalIgnoreCase).
+                ToList()
+
+            If validPaths.Count = 0 AndAlso File.Exists(txtDraftOutputPreview.Text.Trim()) Then
+                validPaths.Add(txtDraftOutputPreview.Text.Trim())
+            End If
+
+            Dim summaryAfter As String = BuildDimensionDftSelectionSummary(validPaths)
+            If Not DimensionDftPathsEqual(_selectedDimensionDftPaths, validPaths) OrElse
+               Not String.Equals(rawText, summaryAfter, StringComparison.Ordinal) Then
+                SetSelectedDimensionDftPaths(validPaths)
+            Else
+                _selectedDimensionDftPaths = validPaths
+            End If
+
+            Return New List(Of String)(validPaths)
+        Finally
+            _resolvingDimensionDftSelection = False
+        End Try
     End Function
 
     Private Function ResolveDimensioningDftPath() As String
@@ -2080,8 +2275,27 @@ Public Class Form1
             ToList()
 
         _selectedDimensionDftPaths = normalized
-        txtDimensionDftPath.Text = BuildDimensionDftSelectionSummary(normalized)
+
+        Dim summary As String = BuildDimensionDftSelectionSummary(normalized)
+        If txtDimensionDftPath IsNot Nothing AndAlso
+           Not String.Equals(txtDimensionDftPath.Text.Trim(), summary, StringComparison.Ordinal) Then
+            txtDimensionDftPath.Text = summary
+        End If
+
+        SyncMetadataDftPathFromWorkspace()
     End Sub
+
+    Private Shared Function DimensionDftPathsEqual(left As IList(Of String), right As IList(Of String)) As Boolean
+        If left Is Nothing AndAlso right Is Nothing Then Return True
+        If left Is Nothing OrElse right Is Nothing Then Return False
+        If left.Count <> right.Count Then Return False
+        For index As Integer = 0 To left.Count - 1
+            If Not String.Equals(left(index), right(index), StringComparison.OrdinalIgnoreCase) Then
+                Return False
+            End If
+        Next
+        Return True
+    End Function
 
     Private Function ParseDimensionDftSelection(rawText As String) As List(Of String)
         If String.IsNullOrWhiteSpace(rawText) Then
@@ -2396,6 +2610,7 @@ Public Class Form1
 
         AppendDimensionLog("[PHASE1][UI] Ejecutando motor Matriz Fase 1 (modo seguro, cotas azules).")
         AppendDimensionLog("[PHASE1][UI] DFT seleccionados: " & dftPaths.Count.ToString(CultureInfo.InvariantCulture))
+        Phase1DimensionFilterCatalog.LogActiveFilterCatalog(New AppLogger(AddressOf AppendDimensionLog))
         SetCleanDimensioningButtonsEnabled(False)
 
         Try
@@ -2411,6 +2626,7 @@ Public Class Form1
                                    " rejected=" & doc.DimensionsRejected.ToString(CultureInfo.InvariantCulture) &
                                    " blue=" & doc.DimensionsColoredBlue.ToString(CultureInfo.InvariantCulture) &
                                    " viewsExcluded=" & doc.ViewsExcluded.ToString(CultureInfo.InvariantCulture))
+                Phase1DimensionFilterCatalog.LogRejectionSummary(New AppLogger(AddressOf AppendDimensionLog), doc.Attempts)
                 If Not String.IsNullOrWhiteSpace(doc.ReportPath) Then
                     AppendDimensionLog("  report=" & doc.ReportPath)
                 End If
@@ -2420,6 +2636,23 @@ Public Class Form1
             Dim lastProcessedDft = result.Documents.Where(Function(d) d.Processed AndAlso Not String.IsNullOrWhiteSpace(d.DftPath)).
                 Select(Function(d) d.DftPath).LastOrDefault()
             OpenProcessedDraft(lastProcessedDft, AddressOf AppendDimensionLog)
+            If Not String.IsNullOrWhiteSpace(lastProcessedDft) AndAlso File.Exists(lastProcessedDft) Then
+                Try
+                    Dim reloadLogger As New AppLogger(AddressOf AppendDimensionLog)
+                    Dim reloaded As DrawingMetadataInput = Nothing
+                    Dim reloadOk As Boolean = Await StaComInvoker.Run(
+                        Function() DrawingMetadataService.TryLoadMetadataFromDraftPath(lastProcessedDft, False, reloadLogger, reloaded))
+                    If reloadOk AndAlso reloaded IsNot Nothing Then
+                        ApplyMetadataToUi(reloaded)
+                        SaveMetadataMemoryFromUi("phase1_matrix")
+                        AppendDimensionLog("[PHASE1][METADATA][UI] Metadatos actualizados en la pestaña (L/H/D, PART LIST).")
+                    Else
+                        AppendDimensionLog("[PHASE1][METADATA][UI][WARN] No se pudieron recargar metadatos en la pestaña.")
+                    End If
+                Catch exReload As Exception
+                    AppendDimensionLog("[PHASE1][METADATA][UI][WARN] " & exReload.Message)
+                End Try
+            End If
             If Not String.IsNullOrWhiteSpace(firstReport) Then
                 OpenOutputLocation(firstReport, AddressOf AppendDimensionLog)
             End If
@@ -2518,6 +2751,7 @@ Public Class Form1
         If txtOutputFolder IsNot Nothing Then txtOutputFolder.Text = folder
         If txtAssemblyOutputFolder IsNot Nothing Then txtAssemblyOutputFolder.Text = folder
         If txtLaserOutputFolder IsNot Nothing Then txtLaserOutputFolder.Text = folder
+        If txtDimensionOutputFolder IsNot Nothing Then txtDimensionOutputFolder.Text = folder
         _updatingOutputFolder = False
     End Sub
 
@@ -3016,6 +3250,11 @@ Public Class Form1
                     successCount += 1
                     If Not String.IsNullOrWhiteSpace(result.OutputDftPath) Then
                         lastSuccessfulOutputPath = result.OutputDftPath
+                        SetSelectedDimensionDftPaths(New String() {result.OutputDftPath})
+                        SyncMetadataDftPathFromWorkspace(result.OutputDftPath)
+                    End If
+                    If Not String.IsNullOrWhiteSpace(result.OutputDftPath) Then
+                        TryRunPostViewsPipeline(result.OutputDftPath, modelPath, AddressOf AppendAssemblyLog, batchMode:=True)
                     End If
                 End If
             Next
@@ -3086,26 +3325,30 @@ Public Class Form1
     Private Function ShouldAutoUncheckAssemblyItem(item As AssemblyComponentItem) As Boolean
         If item Is Nothing Then Return False
         If item.Level < 0 Then Return False
-
-        Dim fileName As String = Path.GetFileNameWithoutExtension(item.FullPath)
-        If String.IsNullOrWhiteSpace(fileName) Then fileName = item.DisplayName
-
-        Dim normalized As String = fileName.ToLowerInvariant()
-        For Each keyword In ReadAssemblyExcludeKeywords()
-            If normalized.Contains(keyword) Then Return True
-        Next
-
-        Return False
+        Return Not String.IsNullOrWhiteSpace(LaserCutPartFilters.FindMatchingExcludeKeyword(item.FullPath, ReadAssemblyExcludeKeywords()))
     End Function
 
     Private Function ReadAssemblyExcludeKeywords() As List(Of String)
-        Dim raw As String = If(txtAssemblyKeywords.Text, String.Empty)
-        Dim separators As Char() = {ControlChars.Cr, ControlChars.Lf, ";"c, ","c, "|"c, ControlChars.Tab}
+        Dim tokens As New List(Of String)()
+        tokens.AddRange(ParseExcludeKeywordText(If(txtConfigAssemblyKeywords Is Nothing, "", txtConfigAssemblyKeywords.Text)))
+        tokens.AddRange(ParseExcludeKeywordText(If(txtAssemblyKeywords Is Nothing, "", txtAssemblyKeywords.Text)))
 
+        If tokens.Count = 0 Then
+            tokens.AddRange(_defaultAssemblyExcludeKeywords.
+                Select(Function(token) token.Trim().ToLowerInvariant()).
+                Where(Function(token) token.Length > 0))
+        End If
+
+        Return tokens.Distinct().ToList()
+    End Function
+
+    Private Shared Function ParseExcludeKeywordText(raw As String) As List(Of String)
+        If String.IsNullOrWhiteSpace(raw) Then Return New List(Of String)()
+
+        Dim separators As Char() = {ControlChars.Cr, ControlChars.Lf, ";"c, ","c, "|"c, ControlChars.Tab}
         Return raw.Split(separators, StringSplitOptions.RemoveEmptyEntries).
             Select(Function(token) token.Trim().ToLowerInvariant()).
             Where(Function(token) token.Length > 0).
-            Distinct().
             ToList()
     End Function
 
@@ -3362,7 +3605,7 @@ Public Class Form1
         topLayout.Controls.Add(btnMetadataChooseDft, 5, 0)
         topLayout.Controls.Add(btnMetadataApply, 6, 0)
         topLayout.Controls.Add(New Label() With {
-            .Text = "El modelo actual se toma de la pestana de DFT individual, del DFT cargado o del ASM activo.",
+            .Text = "El modelo se toma del DFT cargado, de la pestaña DFT individual, del ASM activo o del .par/.psm con el mismo nombre que el DFT.",
             .Dock = DockStyle.Fill,
             .ForeColor = Color.FromArgb(90, 90, 90),
             .TextAlign = ContentAlignment.TopLeft
@@ -3380,7 +3623,6 @@ Public Class Form1
         lblMetadataNumeroSource = CreateMetadataSourceLabel()
         lblMetadataCantidadSource = CreateMetadataSourceLabel()
         lblMetadataNombreArchivoSource = CreateMetadataSourceLabel()
-        lblMetadataDenominacionSource = CreateMetadataSourceLabel()
         lblMetadataMaterialSource = CreateMetadataSourceLabel()
         lblMetadataEspesorSource = CreateMetadataSourceLabel()
         lblMetadataLhdSource = CreateMetadataSourceLabel()
@@ -3391,7 +3633,7 @@ Public Class Form1
         txtMetadataCliente = CreateMetadataTextBox(lblMetadataClienteSource)
         txtMetadataProyecto = CreateMetadataTextBox(lblMetadataProyectoSource)
         txtMetadataPedido = CreateMetadataTextBox(lblMetadataPedidoSource)
-        txtMetadataPlano = CreateMetadataTextBox(lblMetadataPlanoSource)
+        txtMetadataPlano = CreateMetadataPlanoMirrorTextBox(lblMetadataPlanoSource)
         txtMetadataTitulo = CreateMetadataTextBox(lblMetadataTituloSource)
         txtMetadataRevision = CreateMetadataTextBox(lblMetadataRevisionSource)
         txtMetadataAutor = CreateMetadataTextBox(lblMetadataAutorSource)
@@ -3400,7 +3642,6 @@ Public Class Form1
         txtMetadataNumero = CreateMetadataTextBox(lblMetadataNumeroSource)
         txtMetadataCantidad = CreateMetadataTextBox(lblMetadataCantidadSource)
         txtMetadataNombreArchivo = CreateMetadataTextBox(lblMetadataNombreArchivoSource)
-        txtMetadataDenominacion = CreateMetadataTextBox(lblMetadataDenominacionSource)
         txtMetadataMaterial = CreateMetadataTextBox(lblMetadataMaterialSource)
         txtMetadataEspesor = CreateMetadataTextBox(lblMetadataEspesorSource)
         txtMetadataL = CreateMetadataTextBox(lblMetadataLhdSource)
@@ -3443,22 +3684,21 @@ Public Class Form1
         Dim partFieldsLayout As New TableLayoutPanel() With {
             .Dock = DockStyle.Top,
             .ColumnCount = 1,
-            .RowCount = 10,
+            .RowCount = 9,
             .Padding = New Padding(0, 4, 0, 0)
         }
-        For index As Integer = 0 To 9
+        For index As Integer = 0 To 8
             partFieldsLayout.RowStyles.Add(New RowStyle(SizeType.Absolute, 24.0F))
         Next
         partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Nº (PART LIST)", txtMetadataNumero, lblMetadataNumeroSource), 0, 0)
         partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Cantidad", txtMetadataCantidad, lblMetadataCantidadSource), 0, 1)
         partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Nombre archivo", txtMetadataNombreArchivo, lblMetadataNombreArchivoSource), 0, 2)
-        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Denominacion (lista)", txtMetadataDenominacion, lblMetadataDenominacionSource), 0, 3)
-        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Material", txtMetadataMaterial, lblMetadataMaterialSource), 0, 4)
-        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Espesor", txtMetadataEspesor, lblMetadataEspesorSource), 0, 5)
-        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("L (mm)", txtMetadataL, lblMetadataLhdSource), 0, 6)
-        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("H (mm)", txtMetadataH, lblMetadataHSource), 0, 7)
-        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("D / Ancho (mm)", txtMetadataD, lblMetadataDSource), 0, 8)
-        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Peso", txtMetadataPeso, lblMetadataPesoSource), 0, 9)
+        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Material", txtMetadataMaterial, lblMetadataMaterialSource), 0, 3)
+        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Espesor", txtMetadataEspesor, lblMetadataEspesorSource), 0, 4)
+        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("L (mm)", txtMetadataL, lblMetadataLhdSource), 0, 5)
+        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("H (mm)", txtMetadataH, lblMetadataHSource), 0, 6)
+        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("D / Ancho (mm)", txtMetadataD, lblMetadataDSource), 0, 7)
+        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Peso", txtMetadataPeso, lblMetadataPesoSource), 0, 8)
 
         picMetadataPartListPreview = New PictureBox() With {
             .Dock = DockStyle.Fill,
@@ -3533,6 +3773,8 @@ Public Class Form1
         AddHandler btnMetadataApply.Click, AddressOf btnMetadataApply_Click
 
         ClearMetadataUi()
+        ApplyMetadataMemoryToEmptyUi(applyCajetin:=True, applyPartList:=True)
+        SyncMetadataDftPathFromWorkspace()
         RefreshMetadataPreviews()
     End Sub
 
@@ -3602,7 +3844,6 @@ Public Class Form1
         lblMetadataNumeroSource = CreateMetadataSourceLabel()
         lblMetadataCantidadSource = CreateMetadataSourceLabel()
         lblMetadataNombreArchivoSource = CreateMetadataSourceLabel()
-        lblMetadataDenominacionSource = CreateMetadataSourceLabel()
         lblMetadataMaterialSource = CreateMetadataSourceLabel()
         lblMetadataEspesorSource = CreateMetadataSourceLabel()
         lblMetadataLhdSource = CreateMetadataSourceLabel()
@@ -3613,7 +3854,7 @@ Public Class Form1
         txtMetadataCliente = CreateMetadataTextBox(lblMetadataClienteSource)
         txtMetadataProyecto = CreateMetadataTextBox(lblMetadataProyectoSource)
         txtMetadataPedido = CreateMetadataTextBox(lblMetadataPedidoSource)
-        txtMetadataPlano = CreateMetadataTextBox(lblMetadataPlanoSource)
+        txtMetadataPlano = CreateMetadataPlanoMirrorTextBox(lblMetadataPlanoSource)
         txtMetadataTitulo = CreateMetadataTextBox(lblMetadataTituloSource)
         txtMetadataRevision = CreateMetadataTextBox(lblMetadataRevisionSource)
         txtMetadataAutor = CreateMetadataTextBox(lblMetadataAutorSource)
@@ -3622,7 +3863,6 @@ Public Class Form1
         txtMetadataNumero = CreateMetadataTextBox(lblMetadataNumeroSource)
         txtMetadataCantidad = CreateMetadataTextBox(lblMetadataCantidadSource)
         txtMetadataNombreArchivo = CreateMetadataTextBox(lblMetadataNombreArchivoSource)
-        txtMetadataDenominacion = CreateMetadataTextBox(lblMetadataDenominacionSource)
         txtMetadataMaterial = CreateMetadataTextBox(lblMetadataMaterialSource)
         txtMetadataEspesor = CreateMetadataTextBox(lblMetadataEspesorSource)
         txtMetadataL = CreateMetadataTextBox(lblMetadataLhdSource)
@@ -3669,17 +3909,17 @@ Public Class Form1
         Dim partFieldsLayout As New TableLayoutPanel() With {
             .Dock = DockStyle.Top,
             .ColumnCount = 1,
-            .RowCount = 10,
+            .RowCount = 9,
             .AutoSize = True
         }
-        For index As Integer = 0 To 9
+        For index As Integer = 0 To 8
             partFieldsLayout.RowStyles.Add(New RowStyle(SizeType.Absolute, 32.0F))
         Next
 
         titleFieldsLayout.Controls.Add(CreateMetadataFieldRow("Titulo (cajetin)", txtMetadataTitulo, lblMetadataTituloSource), 0, 0)
         titleFieldsLayout.Controls.Add(CreateMetadataFieldRow("Proyecto", txtMetadataProyecto, lblMetadataProyectoSource), 0, 1)
         titleFieldsLayout.Controls.Add(CreateMetadataFieldRow("Cliente", txtMetadataCliente, lblMetadataClienteSource), 0, 2)
-        titleFieldsLayout.Controls.Add(CreateMetadataFieldRow("Plano", txtMetadataPlano, lblMetadataPlanoSource), 0, 3)
+        titleFieldsLayout.Controls.Add(CreateMetadataFieldRow("Plano (nº doc.)", txtMetadataPlano, lblMetadataPlanoSource), 0, 3)
         titleFieldsLayout.Controls.Add(CreateMetadataFieldRow("Revision", txtMetadataRevision, lblMetadataRevisionSource), 0, 4)
         titleFieldsLayout.Controls.Add(CreateMetadataFieldRow("Autor", txtMetadataAutor, lblMetadataAutorSource), 0, 5)
         titleFieldsLayout.Controls.Add(CreateMetadataFieldRow("Pedido", txtMetadataPedido, lblMetadataPedidoSource), 0, 6)
@@ -3688,13 +3928,12 @@ Public Class Form1
         partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Nº (PART LIST)", txtMetadataNumero, lblMetadataNumeroSource), 0, 0)
         partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Cantidad", txtMetadataCantidad, lblMetadataCantidadSource), 0, 1)
         partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Nombre archivo", txtMetadataNombreArchivo, lblMetadataNombreArchivoSource), 0, 2)
-        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Denominacion (lista)", txtMetadataDenominacion, lblMetadataDenominacionSource), 0, 3)
-        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Material", txtMetadataMaterial, lblMetadataMaterialSource), 0, 4)
-        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Espesor", txtMetadataEspesor, lblMetadataEspesorSource), 0, 5)
-        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("L (mm)", txtMetadataL, lblMetadataLhdSource), 0, 6)
-        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("H (mm)", txtMetadataH, lblMetadataHSource), 0, 7)
-        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("D / Ancho (mm)", txtMetadataD, lblMetadataDSource), 0, 8)
-        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Peso", txtMetadataPeso, lblMetadataPesoSource), 0, 9)
+        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Material", txtMetadataMaterial, lblMetadataMaterialSource), 0, 3)
+        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Espesor", txtMetadataEspesor, lblMetadataEspesorSource), 0, 4)
+        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("L (mm)", txtMetadataL, lblMetadataLhdSource), 0, 5)
+        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("H (mm)", txtMetadataH, lblMetadataHSource), 0, 6)
+        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("D / Ancho (mm)", txtMetadataD, lblMetadataDSource), 0, 7)
+        partFieldsLayout.Controls.Add(CreateMetadataFieldRow("Peso", txtMetadataPeso, lblMetadataPesoSource), 0, 8)
 
         titleGroupLayout.Controls.Add(CreateMetadataReferencePanel(
             "Referencia visual del cajetin",
@@ -3746,6 +3985,8 @@ Public Class Form1
         AddHandler btnMetadataApply.Click, AddressOf btnMetadataApply_Click
 
         ClearMetadataUi()
+        ApplyMetadataMemoryToEmptyUi(applyCajetin:=True, applyPartList:=True)
+        SyncMetadataDftPathFromWorkspace()
     End Sub
 
     Private Sub InitializeMetadataTab()
@@ -3861,7 +4102,7 @@ Public Class Form1
         txtMetadataCliente = CreateMetadataTextBox(lblMetadataClienteSource)
         txtMetadataProyecto = CreateMetadataTextBox(lblMetadataProyectoSource)
         txtMetadataPedido = CreateMetadataTextBox(lblMetadataPedidoSource)
-        txtMetadataPlano = CreateMetadataTextBox(lblMetadataPlanoSource)
+        txtMetadataPlano = CreateMetadataPlanoMirrorTextBox(lblMetadataPlanoSource)
         txtMetadataTitulo = CreateMetadataTextBox(lblMetadataTituloSource)
         txtMetadataRevision = CreateMetadataTextBox(lblMetadataRevisionSource)
         txtMetadataAutor = CreateMetadataTextBox(lblMetadataAutorSource)
@@ -3880,7 +4121,7 @@ Public Class Form1
         titleLayout.Controls.Add(CreateMetadataFieldRow("Titulo", txtMetadataTitulo, lblMetadataTituloSource), 0, 0)
         titleLayout.Controls.Add(CreateMetadataFieldRow("Proyecto", txtMetadataProyecto, lblMetadataProyectoSource), 0, 1)
         titleLayout.Controls.Add(CreateMetadataFieldRow("Cliente", txtMetadataCliente, lblMetadataClienteSource), 0, 2)
-        titleLayout.Controls.Add(CreateMetadataFieldRow("Plano", txtMetadataPlano, lblMetadataPlanoSource), 0, 3)
+        titleLayout.Controls.Add(CreateMetadataFieldRow("Plano (nº doc.)", txtMetadataPlano, lblMetadataPlanoSource), 0, 3)
         titleLayout.Controls.Add(CreateMetadataFieldRow("Revision", txtMetadataRevision, lblMetadataRevisionSource), 0, 4)
         titleLayout.Controls.Add(CreateMetadataFieldRow("Autor", txtMetadataAutor, lblMetadataAutorSource), 0, 5)
         titleLayout.Controls.Add(CreateMetadataFieldRow("Pedido", txtMetadataPedido, lblMetadataPedidoSource), 0, 6)
@@ -3933,6 +4174,8 @@ Public Class Form1
         AddHandler btnMetadataApply.Click, AddressOf btnMetadataApply_Click
 
         ClearMetadataUi()
+        ApplyMetadataMemoryToEmptyUi(applyCajetin:=True, applyPartList:=True)
+        SyncMetadataDftPathFromWorkspace()
     End Sub
 
     Private Function CreateMetadataFieldRow(caption As String, editor As Control, sourceLabel As Label) As Control
@@ -4017,7 +4260,7 @@ Public Class Form1
         DrawPreviewText(e.Graphics, imageRect, scaleX, scaleY, 6, 37, 28, 24, txtMetadataNumero.Text, 14.0F, Color.Black)
         DrawPreviewText(e.Graphics, imageRect, scaleX, scaleY, 41, 37, 34, 24, txtMetadataCantidad.Text, 14.0F, Color.Black)
         DrawPreviewText(e.Graphics, imageRect, scaleX, scaleY, 84, 37, 228, 24, txtMetadataNombreArchivo.Text, 13.0F, Color.Black)
-        DrawPreviewText(e.Graphics, imageRect, scaleX, scaleY, 320, 37, 315, 24, txtMetadataDenominacion.Text, 13.0F, Color.Black)
+        DrawPreviewText(e.Graphics, imageRect, scaleX, scaleY, 320, 37, 315, 24, txtMetadataTitulo.Text, 13.0F, Color.Black)
         DrawPreviewText(e.Graphics, imageRect, scaleX, scaleY, 644, 37, 383, 24, txtMetadataMaterial.Text, 13.0F, Color.Black)
         DrawPreviewText(e.Graphics, imageRect, scaleX, scaleY, 1034, 37, 67, 24, txtMetadataEspesor.Text, 13.0F, Color.Black)
         DrawPreviewText(e.Graphics, imageRect, scaleX, scaleY, 1106, 37, 77, 24, txtMetadataL.Text, 13.0F, Color.Black)
@@ -4072,6 +4315,10 @@ Public Class Form1
             Math.Max(2.0F, width * scaleX),
             Math.Max(2.0F, height * scaleY))
 
+        Using backBrush As New SolidBrush(Color.White)
+            g.FillRectangle(backBrush, target)
+        End Using
+
         Using font As New Font("Segoe UI", Math.Max(7.0F, baseFontSize * Math.Min(scaleX, scaleY)), FontStyle.Regular, GraphicsUnit.Pixel)
             Using brush As New SolidBrush(foreColor)
                 Dim format As New StringFormat() With {
@@ -4122,6 +4369,27 @@ Public Class Form1
         Return panel
     End Function
 
+    Private Function CreateMetadataPlanoMirrorTextBox(sourceLabel As Label) As TextBox
+        Return New TextBox() With {
+            .Tag = sourceLabel,
+            .ReadOnly = True,
+            .BackColor = SystemColors.ControlLight,
+            .Dock = DockStyle.Fill
+        }
+    End Function
+
+    Private Sub SyncMetadataPlanoFromNombreArchivo()
+        If txtMetadataPlano Is Nothing OrElse txtMetadataNombreArchivo Is Nothing Then Return
+
+        txtMetadataPlano.Text = txtMetadataNombreArchivo.Text
+        If lblMetadataPlanoSource Is Nothing Then Return
+
+        Dim nombreSource As String = If(lblMetadataNombreArchivoSource Is Nothing, String.Empty, lblMetadataNombreArchivoSource.Text).Trim()
+        lblMetadataPlanoSource.Text = If(String.IsNullOrWhiteSpace(nombreSource) OrElse String.Equals(nombreSource, "vacio", StringComparison.OrdinalIgnoreCase),
+                                          "mismo que nombre archivo",
+                                          nombreSource)
+    End Sub
+
     Private Function CreateMetadataTextBox(sourceLabel As Label) As TextBox
         Dim textBox As New TextBox()
         textBox.Tag = sourceLabel
@@ -4155,7 +4423,11 @@ Public Class Form1
         If sourceLabel IsNot Nothing Then
             sourceLabel.Text = "manual"
         End If
+        If ReferenceEquals(sender, txtMetadataNombreArchivo) Then
+            SyncMetadataPlanoFromNombreArchivo()
+        End If
         RefreshMetadataPreviews()
+        SaveMetadataMemoryFromUi("manual_edit")
     End Sub
 
     Private Sub MetadataDateEdited(sender As Object, e As EventArgs)
@@ -4167,12 +4439,18 @@ Public Class Form1
             sourceLabel.Text = "manual"
         End If
         RefreshMetadataPreviews()
+        SaveMetadataMemoryFromUi("manual_edit_fecha")
+    End Sub
+
+    Private Sub HandleMainTabSelectedIndexChanged(sender As Object, e As EventArgs)
+        If tabMain Is Nothing OrElse tabMetadata Is Nothing Then Return
+        If Not ReferenceEquals(tabMain.SelectedTab, tabMetadata) Then Return
+        SyncMetadataDftPathFromWorkspace()
     End Sub
 
     Private Sub ClearMetadataUi()
         _loadingMetadataProgrammatically = True
         Try
-            txtMetadataDftPath.Text = String.Empty
             txtMetadataCliente.Text = String.Empty
             txtMetadataProyecto.Text = String.Empty
             txtMetadataPedido.Text = String.Empty
@@ -4184,7 +4462,6 @@ Public Class Form1
             txtMetadataNumero.Text = "1"
             txtMetadataCantidad.Text = "1"
             txtMetadataNombreArchivo.Text = String.Empty
-            txtMetadataDenominacion.Text = String.Empty
             txtMetadataMaterial.Text = String.Empty
             txtMetadataEspesor.Text = String.Empty
             txtMetadataL.Text = String.Empty
@@ -4196,11 +4473,12 @@ Public Class Form1
                 labelControl.Text = "vacio"
             Next
 
-            _loadedMetadataDftPath = String.Empty
             _loadedMetadataLinkedModelPath = String.Empty
         Finally
             _loadingMetadataProgrammatically = False
         End Try
+        ApplyMetadataMemoryToEmptyUi(applyCajetin:=True, applyPartList:=True)
+        SyncMetadataDftPathFromWorkspace()
         SetMetadataStatus("Preparado", 0, False)
         RefreshMetadataPreviews()
     End Sub
@@ -4218,7 +4496,6 @@ Public Class Form1
             lblMetadataNumeroSource,
             lblMetadataCantidadSource,
             lblMetadataNombreArchivoSource,
-            lblMetadataDenominacionSource,
             lblMetadataMaterialSource,
             lblMetadataEspesorSource,
             lblMetadataLhdSource,
@@ -4236,15 +4513,14 @@ Public Class Form1
             txtMetadataCliente.Text = If(data.Cliente, String.Empty)
             txtMetadataProyecto.Text = If(data.Proyecto, String.Empty)
             txtMetadataPedido.Text = If(data.Pedido, String.Empty)
-            txtMetadataPlano.Text = If(data.Plano, String.Empty)
             txtMetadataTitulo.Text = If(data.Titulo, String.Empty)
             txtMetadataRevision.Text = If(data.Revision, String.Empty)
             txtMetadataAutor.Text = If(data.Autor, String.Empty)
             dtpMetadataFecha.Value = If(data.Fecha = Date.MinValue, Date.Today, data.Fecha)
             txtMetadataNumero.Text = If(String.IsNullOrWhiteSpace(data.Numero), "1", data.Numero)
             txtMetadataCantidad.Text = If(String.IsNullOrWhiteSpace(data.Cantidad), "1", data.Cantidad)
-            txtMetadataNombreArchivo.Text = If(data.NombreArchivo, String.Empty)
-            txtMetadataDenominacion.Text = If(data.Denominacion, String.Empty)
+            txtMetadataNombreArchivo.Text = If(String.IsNullOrWhiteSpace(data.NombreArchivo), If(data.Plano, String.Empty), data.NombreArchivo)
+            SyncMetadataPlanoFromNombreArchivo()
             txtMetadataMaterial.Text = If(data.Material, String.Empty)
             txtMetadataEspesor.Text = If(data.Espesor, String.Empty)
             txtMetadataL.Text = If(data.LargoL, String.Empty)
@@ -4255,7 +4531,6 @@ Public Class Form1
             lblMetadataClienteSource.Text = NormalizeMetadataSource(data.ClienteSource)
             lblMetadataProyectoSource.Text = NormalizeMetadataSource(data.ProyectoSource)
             lblMetadataPedidoSource.Text = NormalizeMetadataSource(data.PedidoSource)
-            lblMetadataPlanoSource.Text = NormalizeMetadataSource(data.PlanoSource)
             lblMetadataTituloSource.Text = NormalizeMetadataSource(data.TituloSource)
             lblMetadataRevisionSource.Text = NormalizeMetadataSource(data.RevisionSource)
             lblMetadataAutorSource.Text = NormalizeMetadataSource(data.AutorSource)
@@ -4263,7 +4538,6 @@ Public Class Form1
             lblMetadataNumeroSource.Text = NormalizeMetadataSource(data.NumeroSource)
             lblMetadataCantidadSource.Text = NormalizeMetadataSource(data.CantidadSource)
             lblMetadataNombreArchivoSource.Text = NormalizeMetadataSource(data.NombreArchivoSource)
-            lblMetadataDenominacionSource.Text = NormalizeMetadataSource(data.DenominacionSource)
             lblMetadataMaterialSource.Text = NormalizeMetadataSource(data.MaterialSource)
             lblMetadataEspesorSource.Text = NormalizeMetadataSource(data.EspesorSource)
             lblMetadataLhdSource.Text = NormalizeMetadataSource(data.LHDSource)
@@ -4273,6 +4547,7 @@ Public Class Form1
         Finally
             _loadingMetadataProgrammatically = False
         End Try
+        ApplyWorkContextFixedCajetinToUi()
         RefreshMetadataPreviews()
     End Sub
 
@@ -4284,7 +4559,6 @@ Public Class Form1
             FillEmptyMetadataTextBox(txtMetadataCliente, data.Cliente, lblMetadataClienteSource, data.ClienteSource)
             FillEmptyMetadataTextBox(txtMetadataProyecto, data.Proyecto, lblMetadataProyectoSource, data.ProyectoSource)
             FillEmptyMetadataTextBox(txtMetadataPedido, data.Pedido, lblMetadataPedidoSource, data.PedidoSource)
-            FillEmptyMetadataTextBox(txtMetadataPlano, data.Plano, lblMetadataPlanoSource, data.PlanoSource)
             FillEmptyMetadataTextBox(txtMetadataTitulo, data.Titulo, lblMetadataTituloSource, data.TituloSource)
             FillEmptyMetadataTextBox(txtMetadataRevision, data.Revision, lblMetadataRevisionSource, data.RevisionSource)
             FillEmptyMetadataTextBox(txtMetadataAutor, data.Autor, lblMetadataAutorSource, data.AutorSource)
@@ -4298,16 +4572,17 @@ Public Class Form1
             FillEmptyMetadataTextBox(txtMetadataNumero, data.Numero, lblMetadataNumeroSource, data.NumeroSource)
             FillEmptyMetadataTextBox(txtMetadataCantidad, data.Cantidad, lblMetadataCantidadSource, data.CantidadSource)
             FillEmptyMetadataTextBox(txtMetadataNombreArchivo, data.NombreArchivo, lblMetadataNombreArchivoSource, data.NombreArchivoSource)
-            FillEmptyMetadataTextBox(txtMetadataDenominacion, data.Denominacion, lblMetadataDenominacionSource, data.DenominacionSource)
             FillEmptyMetadataTextBox(txtMetadataMaterial, data.Material, lblMetadataMaterialSource, data.MaterialSource)
             FillEmptyMetadataTextBox(txtMetadataEspesor, data.Espesor, lblMetadataEspesorSource, data.EspesorSource)
             FillEmptyMetadataTextBox(txtMetadataL, data.LargoL, lblMetadataLhdSource, data.LHDSource)
             FillEmptyMetadataTextBox(txtMetadataH, data.AltoH, lblMetadataHSource, data.LHDSource)
             FillEmptyMetadataTextBox(txtMetadataD, data.DatoD, lblMetadataDSource, data.LHDSource)
             FillEmptyMetadataTextBox(txtMetadataPeso, data.Peso, lblMetadataPesoSource, data.PesoSource)
+            SyncMetadataPlanoFromNombreArchivo()
         Finally
             _loadingMetadataProgrammatically = False
         End Try
+        ApplyWorkContextFixedCajetinToUi()
         RefreshMetadataPreviews()
     End Sub
 
@@ -4323,10 +4598,6 @@ Public Class Form1
             If Not String.IsNullOrWhiteSpace(data.Material) Then
                 txtMetadataMaterial.Text = data.Material
                 lblMetadataMaterialSource.Text = NormalizeMetadataSource(data.MaterialSource)
-            End If
-            If Not String.IsNullOrWhiteSpace(data.Denominacion) Then
-                txtMetadataDenominacion.Text = data.Denominacion
-                lblMetadataDenominacionSource.Text = NormalizeMetadataSource(data.DenominacionSource)
             End If
             If Not String.IsNullOrWhiteSpace(data.Espesor) Then
                 txtMetadataEspesor.Text = data.Espesor
@@ -4348,6 +4619,7 @@ Public Class Form1
                 txtMetadataPeso.Text = data.Peso
                 lblMetadataPesoSource.Text = NormalizeMetadataSource(data.PesoSource)
             End If
+            SyncMetadataPlanoFromNombreArchivo()
         Finally
             _loadingMetadataProgrammatically = False
         End Try
@@ -4366,11 +4638,10 @@ Public Class Form1
     End Sub
 
     Private Function BuildMetadataFromUi() As DrawingMetadataInput
-        Return New DrawingMetadataInput() With {
+        Dim data As New DrawingMetadataInput() With {
             .Cliente = txtMetadataCliente.Text.Trim(),
             .Proyecto = txtMetadataProyecto.Text.Trim(),
             .Pedido = txtMetadataPedido.Text.Trim(),
-            .Plano = txtMetadataPlano.Text.Trim(),
             .Titulo = txtMetadataTitulo.Text.Trim(),
             .Revision = txtMetadataRevision.Text.Trim(),
             .Autor = txtMetadataAutor.Text.Trim(),
@@ -4378,14 +4649,32 @@ Public Class Form1
             .Numero = txtMetadataNumero.Text.Trim(),
             .Cantidad = txtMetadataCantidad.Text.Trim(),
             .NombreArchivo = txtMetadataNombreArchivo.Text.Trim(),
-            .Denominacion = txtMetadataDenominacion.Text.Trim(),
+            .Denominacion = txtMetadataTitulo.Text.Trim(),
             .Material = txtMetadataMaterial.Text.Trim(),
             .Espesor = txtMetadataEspesor.Text.Trim(),
             .LargoL = txtMetadataL.Text.Trim(),
             .AltoH = txtMetadataH.Text.Trim(),
             .DatoD = txtMetadataD.Text.Trim(),
-            .Peso = txtMetadataPeso.Text.Trim()
+            .Peso = txtMetadataPeso.Text.Trim(),
+            .LinkedModelPath = _loadedMetadataLinkedModelPath,
+            .EspesorIsManual = IsManualMetadataSource(If(lblMetadataEspesorSource Is Nothing, String.Empty, lblMetadataEspesorSource.Text))
         }
+        WorkContextPreferences.ApplyFixedCajetinToMetadata(WorkContextPreferences.GetActiveProfile(), data)
+        data.Plano = data.NombreArchivo
+        data.PlanoSource = If(String.IsNullOrWhiteSpace(data.NombreArchivoSource), "mismo que nombre archivo", data.NombreArchivoSource)
+        Return data
+    End Function
+
+    Private Function IsManualMetadataSource(sourceText As String) As Boolean
+        Return String.Equals(If(sourceText, String.Empty).Trim(), "manual", StringComparison.OrdinalIgnoreCase)
+    End Function
+
+    Private Function IsCurrentMetadataMachinedPar() As Boolean
+        Dim modelPath As String = _loadedMetadataLinkedModelPath
+        If String.IsNullOrWhiteSpace(modelPath) Then
+            modelPath = DrawingMetadataService.TryInferModelPathBesideDft(ResolveMetadataTargetDftPath())
+        End If
+        Return DrawingMetadataService.IsMachinedParContext(Nothing, modelPath)
     End Function
 
     Private Function NormalizeMetadataSource(sourceText As String) As String
@@ -4419,13 +4708,49 @@ Public Class Form1
             Return asmPath
         End If
 
-        Dim singlePath As String = txtModelPath.Text.Trim()
-        If IsValidSolidEdgeModelPath(singlePath) Then
-            Return singlePath
+        If txtModelPath IsNot Nothing Then
+            Dim singlePath As String = txtModelPath.Text.Trim()
+            If IsValidSolidEdgeModelPath(singlePath) Then
+                Return singlePath
+            End If
+        End If
+
+        Dim dftPath As String = ResolveMetadataTargetDftPath()
+        Dim besideModel As String = DrawingMetadataService.TryInferModelPathBesideDft(dftPath)
+        If IsValidSolidEdgeModelPath(besideModel) Then
+            Return besideModel
         End If
 
         Return String.Empty
     End Function
+
+    Private Async Function ResolveMetadataModelPathAsync() As Task(Of String)
+        Dim directPath As String = GetPreferredMetadataModelPath()
+        If IsValidSolidEdgeModelPath(directPath) Then Return directPath
+
+        Dim dftPath As String = ResolveMetadataTargetDftPath()
+        If Not IsExistingDftPath(dftPath) Then Return String.Empty
+
+        Dim logger As New AppLogger()
+        Dim resolved As String = Await StaComInvoker.Run(
+            Function() DrawingMetadataService.TryResolveModelPathForMetadata(dftPath, String.Empty, True, logger))
+        FlushMetadataLogger(logger)
+        Return If(resolved, String.Empty).Trim()
+    End Function
+
+    Private Function ResolveMetadataTargetDftPathForLoad() As String
+        Dim dftPath As String = ResolveMetadataTargetDftPath()
+        If IsExistingDftPath(dftPath) Then Return dftPath
+        Return String.Empty
+    End Function
+
+    Private Sub WarnMetadataSourceMissing(actionText As String)
+        Dim message As String =
+            "No se ha encontrado un modelo (.par/.psm/.asm) ni un DFT cargado para " & actionText & "." & Environment.NewLine & Environment.NewLine &
+            "Selecciona un modelo en la pestaña DFT individual, genera un DFT o usa ""Elegir DFT y cargar...""."
+        AppendMetadataLog("[METADATA][UI][WARN] " & message.Replace(Environment.NewLine, " "))
+        MessageBox.Show(Me, message, "Metadatos", MessageBoxButtons.OK, MessageBoxIcon.Information)
+    End Sub
 
     Private Function ResolveMetadataAssetPath(fileName As String) As String
         Return AppPaths.ResolveMetadataAsset(fileName)
@@ -4492,53 +4817,188 @@ Public Class Form1
         lblMetadataStatus.Text = String.Join(" | ", parts)
     End Sub
 
-    Private Function ResolveMetadataTargetDftPath() As String
-        Dim candidates As String() = {
-            _loadedMetadataDftPath,
-            If(txtMetadataDftPath Is Nothing, String.Empty, txtMetadataDftPath.Text.Trim()),
-            txtDraftOutputPreview.Text.Trim(),
-            ResolveDimensioningDftPath()
-        }
-
-        For Each candidate In candidates
-            If String.IsNullOrWhiteSpace(candidate) Then Continue For
-            If File.Exists(candidate) AndAlso String.Equals(Path.GetExtension(candidate), ".dft", StringComparison.OrdinalIgnoreCase) Then
-                Return candidate
-            End If
+    Private Function ResolveWorkspaceDftPath() As String
+        For Each path In _selectedDimensionDftPaths
+            If IsExistingDftPath(path) Then Return path.Trim()
         Next
+
+        If txtDimensionDftPath IsNot Nothing Then
+            Dim rawSelection As String = txtDimensionDftPath.Text.Trim()
+            If IsExistingDftPath(rawSelection) Then Return rawSelection
+        End If
+
+        Dim previewPath As String = If(txtDraftOutputPreview Is Nothing, String.Empty, txtDraftOutputPreview.Text.Trim())
+        If IsExistingDftPath(previewPath) Then Return previewPath
+
+        If IsExistingDftPath(_loadedMetadataDftPath) Then Return _loadedMetadataDftPath
+
+        Dim typedPath As String = If(txtMetadataDftPath Is Nothing, String.Empty, txtMetadataDftPath.Text.Trim())
+        If IsExistingDftPath(typedPath) Then Return typedPath
+
+        Dim remembered = MetadataPreferences.Load()
+        If remembered IsNot Nothing AndAlso IsExistingDftPath(remembered.LastDftPath) Then
+            Return remembered.LastDftPath
+        End If
 
         Return String.Empty
     End Function
 
+    Private Function IsExistingDftPath(path As String) As Boolean
+        Return Not String.IsNullOrWhiteSpace(path) AndAlso
+               File.Exists(path) AndAlso
+               String.Equals(IO.Path.GetExtension(path), ".dft", StringComparison.OrdinalIgnoreCase)
+    End Function
+
+    Private Sub SyncMetadataDftPathFromWorkspace(Optional explicitPath As String = Nothing)
+        If txtMetadataDftPath Is Nothing Then Return
+
+        Dim path As String = If(IsExistingDftPath(explicitPath), explicitPath.Trim(), ResolveWorkspaceDftPath())
+        If Not IsExistingDftPath(path) Then Return
+
+        _loadingMetadataProgrammatically = True
+        Try
+            _loadedMetadataDftPath = path
+            txtMetadataDftPath.Text = path
+            Dim besideModel As String = DrawingMetadataService.TryInferModelPathBesideDft(path)
+            If IsValidSolidEdgeModelPath(besideModel) Then
+                _loadedMetadataLinkedModelPath = besideModel
+            End If
+        Finally
+            _loadingMetadataProgrammatically = False
+        End Try
+    End Sub
+
+    Private Sub SaveMetadataMemoryFromUi(context As String)
+        Try
+            Dim snapshot = MetadataPreferences.Load()
+            Dim dftPath As String = ResolveMetadataTargetDftPath()
+            If String.IsNullOrWhiteSpace(dftPath) Then dftPath = snapshot.LastDftPath
+            Dim input = BuildMetadataFromUi()
+            If IsCurrentMetadataMachinedPar() AndAlso Not input.EspesorIsManual Then
+                input.Espesor = String.Empty
+            End If
+            MetadataPreferences.CopyFromInput(snapshot, input, dftPath)
+            If MetadataPreferences.TrySave(snapshot) Then
+                AppendMetadataLog("[METADATA][MEMORY_SAVE] context=" & If(context, String.Empty))
+            End If
+        Catch ex As Exception
+            AppendMetadataLog("[METADATA][MEMORY_SAVE][FAIL] " & ex.Message)
+        End Try
+    End Sub
+
+    Private Sub ApplyMetadataMemoryToEmptyUi(applyCajetin As Boolean, applyPartList As Boolean)
+        Dim snapshot = MetadataPreferences.Load()
+        If snapshot Is Nothing Then Return
+
+        Dim applied As Integer = 0
+        _loadingMetadataProgrammatically = True
+        Try
+            If applyCajetin Then
+                ApplyMemoryTextIfEmpty(txtMetadataCliente, snapshot.Cliente, lblMetadataClienteSource, applied)
+                ApplyMemoryTextIfEmpty(txtMetadataProyecto, snapshot.Proyecto, lblMetadataProyectoSource, applied)
+                ApplyMemoryTextIfEmpty(txtMetadataPedido, snapshot.Pedido, lblMetadataPedidoSource, applied)
+                ApplyMemoryTextIfEmpty(txtMetadataTitulo, snapshot.Titulo, lblMetadataTituloSource, applied)
+                ApplyMemoryTextIfEmpty(txtMetadataRevision, snapshot.Revision, lblMetadataRevisionSource, applied)
+                ApplyMemoryTextIfEmpty(txtMetadataAutor, snapshot.Autor, lblMetadataAutorSource, applied)
+
+                If lblMetadataFechaSource IsNot Nothing AndAlso
+                   (String.IsNullOrWhiteSpace(lblMetadataFechaSource.Text) OrElse
+                    String.Equals(lblMetadataFechaSource.Text, "vacio", StringComparison.OrdinalIgnoreCase) OrElse
+                    dtpMetadataFecha.Value.Date = Date.Today.Date) Then
+                    Dim rememberedDate As Date
+                    If Date.TryParseExact(snapshot.FechaIso, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, rememberedDate) Then
+                        dtpMetadataFecha.Value = rememberedDate
+                        lblMetadataFechaSource.Text = "memoria ultimo cargado"
+                        applied += 1
+                    End If
+                End If
+            End If
+
+            If applyPartList Then
+                ApplyMemoryTextIfEmpty(txtMetadataNumero, snapshot.Numero, lblMetadataNumeroSource, applied)
+                ApplyMemoryTextIfEmpty(txtMetadataCantidad, snapshot.Cantidad, lblMetadataCantidadSource, applied)
+                ApplyMemoryTextIfEmpty(txtMetadataNombreArchivo, snapshot.NombreArchivo, lblMetadataNombreArchivoSource, applied)
+                ApplyMemoryTextIfEmpty(txtMetadataMaterial, snapshot.Material, lblMetadataMaterialSource, applied)
+                If Not IsCurrentMetadataMachinedPar() Then
+                    ApplyMemoryTextIfEmpty(txtMetadataEspesor, snapshot.Espesor, lblMetadataEspesorSource, applied)
+                End If
+                ApplyMemoryTextIfEmpty(txtMetadataL, snapshot.LargoL, lblMetadataLhdSource, applied)
+                ApplyMemoryTextIfEmpty(txtMetadataH, snapshot.AltoH, lblMetadataHSource, applied)
+                ApplyMemoryTextIfEmpty(txtMetadataD, snapshot.DatoD, lblMetadataDSource, applied)
+                ApplyMemoryTextIfEmpty(txtMetadataPeso, snapshot.Peso, lblMetadataPesoSource, applied)
+            End If
+        Finally
+            _loadingMetadataProgrammatically = False
+        End Try
+
+        SyncMetadataPlanoFromNombreArchivo()
+        If applied > 0 Then
+            AppendMetadataLog("[METADATA][MEMORY_APPLY_EMPTY] count=" & applied.ToString(CultureInfo.InvariantCulture))
+            RefreshMetadataPreviews()
+        End If
+
+        ApplyWorkContextFixedCajetinToUi()
+    End Sub
+
+    Private Shared Sub ApplyMemoryTextIfEmpty(textBox As TextBox,
+                                            rememberedValue As String,
+                                            sourceLabel As Label,
+                                            ByRef applied As Integer)
+        If textBox Is Nothing OrElse Not String.IsNullOrWhiteSpace(textBox.Text.Trim()) Then Return
+        If String.IsNullOrWhiteSpace(rememberedValue) Then Return
+        textBox.Text = rememberedValue.Trim()
+        If sourceLabel IsNot Nothing Then sourceLabel.Text = "memoria ultimo cargado"
+        applied += 1
+    End Sub
+
+    Private Function ResolveMetadataTargetDftPath() As String
+        Return ResolveWorkspaceDftPath()
+    End Function
+
     Private Async Sub btnMetadataReadCurrentModel_Click(sender As Object, e As EventArgs)
-        Dim modelPath As String = GetPreferredMetadataModelPath()
-        If Not IsValidSolidEdgeModelPath(modelPath) Then
-            AppendMetadataLog("[METADATA][UI][WARN] No hay modelo actual valido para leer metadatos.")
+        Dim modelPath As String = Await ResolveMetadataModelPathAsync()
+        Dim dftPath As String = ResolveMetadataTargetDftPathForLoad()
+
+        If Not IsValidSolidEdgeModelPath(modelPath) AndAlso Not IsExistingDftPath(dftPath) Then
+            WarnMetadataSourceMissing("cargar los metadatos")
             Return
         End If
 
-        SetMetadataBusy(True, "Leyendo todos los datos del modelo...", 25, True)
+        SetMetadataBusy(True, "Leyendo todos los datos...", 25, True)
         Cursor = Cursors.WaitCursor
-        AppendMetadataLog("[METADATA][MODEL][TRY] " & modelPath)
 
         Dim logger As New AppLogger()
         Try
             Dim data As DrawingMetadataInput = Nothing
-            Dim ok As Boolean = Await StaComInvoker.Run(Function() DrawingMetadataService.TryLoadMetadataFromModelFile(modelPath, True, logger, data))
+            Dim ok As Boolean = False
+
+            If IsValidSolidEdgeModelPath(modelPath) Then
+                AppendMetadataLog("[METADATA][MODEL][TRY] " & modelPath)
+                ok = Await StaComInvoker.Run(Function() DrawingMetadataService.TryLoadMetadataFromModelFile(modelPath, True, logger, data))
+            Else
+                AppendMetadataLog("[METADATA][DFT][TRY] " & dftPath)
+                ok = Await StaComInvoker.Run(Function() DrawingMetadataService.TryLoadMetadataFromDraftPath(dftPath, True, logger, data))
+            End If
             FlushMetadataLogger(logger)
 
             If Not ok OrElse data Is Nothing Then
-                AppendMetadataLog("[METADATA][MODEL][WARN] No se pudo cargar informacion del modelo.")
+                AppendMetadataLog("[METADATA][MODEL][WARN] No se pudo cargar informacion del modelo o del DFT.")
+                MessageBox.Show(Me, "No se pudo leer el modelo ni el DFT enlazado.", "Metadatos", MessageBoxButtons.OK, MessageBoxIcon.Warning)
                 Return
             End If
 
             ApplyMetadataToUi(data)
-            _loadedMetadataLinkedModelPath = modelPath
+            If IsValidSolidEdgeModelPath(modelPath) Then
+                _loadedMetadataLinkedModelPath = modelPath
+            ElseIf IsValidSolidEdgeModelPath(data.LinkedModelPath) Then
+                _loadedMetadataLinkedModelPath = data.LinkedModelPath
+            End If
+            SaveMetadataMemoryFromUi("read_model")
             AppendMetadataLog("[METADATA][MODEL][OK] Datos cargados en la pestaña.")
-            SetMetadataStatus("Modelo cargado en metadatos", 100, False)
+            SetMetadataStatus("Metadatos cargados", 100, False)
         Catch ex As Exception
             AppendMetadataLog("[METADATA][MODEL][FAIL] " & ex.Message)
-            SetMetadataStatus("Error al leer el modelo", 100, False)
+            SetMetadataStatus("Error al leer metadatos", 100, False)
         Finally
             Cursor = Cursors.Default
             SetMetadataBusy(False, If(lblMetadataStatus Is Nothing, "Preparado", lblMetadataStatus.Text), If(progressMetadata Is Nothing, 0, progressMetadata.Value), False)
@@ -4546,31 +5006,45 @@ Public Class Form1
     End Sub
 
     Private Async Sub btnMetadataReadModelData_Click(sender As Object, e As EventArgs)
-        Dim modelPath As String = GetPreferredMetadataModelPath()
-        If Not IsValidSolidEdgeModelPath(modelPath) Then
-            AppendMetadataLog("[METADATA][MODEL_DATA][WARN] No hay PAR/PSM/modelo valido para leer peso y dimensiones.")
+        Dim modelPath As String = Await ResolveMetadataModelPathAsync()
+        Dim dftPath As String = ResolveMetadataTargetDftPathForLoad()
+
+        If Not IsValidSolidEdgeModelPath(modelPath) AndAlso Not IsExistingDftPath(dftPath) Then
+            WarnMetadataSourceMissing("rellenar peso y dimensiones")
             Return
         End If
 
-        SetMetadataBusy(True, "Leyendo peso y dimensiones del modelo...", 35, True)
+        SetMetadataBusy(True, "Leyendo peso y dimensiones...", 35, True)
         Cursor = Cursors.WaitCursor
-        AppendMetadataLog("[METADATA][MODEL_DATA][TRY] " & modelPath)
 
         Dim logger As New AppLogger()
         Try
             Dim data As DrawingMetadataInput = Nothing
-            Dim ok As Boolean = Await StaComInvoker.Run(Function() DrawingMetadataService.TryLoadMetadataFromModelFile(modelPath, True, logger, data))
+            Dim ok As Boolean = False
+
+            If IsValidSolidEdgeModelPath(modelPath) Then
+                AppendMetadataLog("[METADATA][MODEL_DATA][TRY] " & modelPath)
+                ok = Await StaComInvoker.Run(Function() DrawingMetadataService.TryLoadMetadataFromModelFile(modelPath, True, logger, data))
+            Else
+                AppendMetadataLog("[METADATA][MODEL_DATA][DFT][TRY] " & dftPath)
+                ok = Await StaComInvoker.Run(Function() DrawingMetadataService.TryLoadMetadataFromDraftPath(dftPath, True, logger, data))
+            End If
             FlushMetadataLogger(logger)
 
             If Not ok OrElse data Is Nothing Then
-                AppendMetadataLog("[METADATA][MODEL_DATA][WARN] No se pudo leer el modelo relacionado.")
+                AppendMetadataLog("[METADATA][MODEL_DATA][WARN] No se pudo leer el modelo o el DFT.")
+                MessageBox.Show(Me, "No se pudo leer peso, material ni dimensiones.", "Metadatos", MessageBoxButtons.OK, MessageBoxIcon.Warning)
                 Return
             End If
 
             ApplyModelDataMetadataUiFields(data)
-            _loadedMetadataLinkedModelPath = modelPath
-            AppendMetadataLog("[METADATA][MODEL_DATA][OK] Peso, material, espesor y dimensiones actualizados desde el modelo.")
-            SetMetadataStatus("Datos fisicos del modelo cargados", 100, False)
+            If IsValidSolidEdgeModelPath(modelPath) Then
+                _loadedMetadataLinkedModelPath = modelPath
+            ElseIf IsValidSolidEdgeModelPath(data.LinkedModelPath) Then
+                _loadedMetadataLinkedModelPath = data.LinkedModelPath
+            End If
+            AppendMetadataLog("[METADATA][MODEL_DATA][OK] Peso, material, espesor y dimensiones actualizados.")
+            SetMetadataStatus("Datos fisicos cargados", 100, False)
         Catch ex As Exception
             AppendMetadataLog("[METADATA][MODEL_DATA][FAIL] " & ex.Message)
             SetMetadataStatus("Error al leer datos fisicos", 100, False)
@@ -4581,29 +5055,45 @@ Public Class Form1
     End Sub
 
     Private Async Sub btnMetadataFillEmpty_Click(sender As Object, e As EventArgs)
-        Dim modelPath As String = GetPreferredMetadataModelPath()
-        If Not IsValidSolidEdgeModelPath(modelPath) Then
-            AppendMetadataLog("[METADATA][FILL][WARN] No hay modelo actual valido para completar vacios.")
+        Dim modelPath As String = Await ResolveMetadataModelPathAsync()
+        Dim dftPath As String = ResolveMetadataTargetDftPathForLoad()
+
+        If Not IsValidSolidEdgeModelPath(modelPath) AndAlso Not IsExistingDftPath(dftPath) Then
+            WarnMetadataSourceMissing("completar campos vacios")
             Return
         End If
 
         SetMetadataBusy(True, "Completando campos vacios...", 45, True)
         Cursor = Cursors.WaitCursor
-        AppendMetadataLog("[METADATA][FILL][TRY] " & modelPath)
 
         Dim logger As New AppLogger()
         Try
             Dim data As DrawingMetadataInput = Nothing
-            Dim ok As Boolean = Await StaComInvoker.Run(Function() DrawingMetadataService.TryLoadMetadataFromModelFile(modelPath, True, logger, data))
+            Dim ok As Boolean = False
+
+            If IsValidSolidEdgeModelPath(modelPath) Then
+                AppendMetadataLog("[METADATA][FILL][TRY] " & modelPath)
+                ok = Await StaComInvoker.Run(Function() DrawingMetadataService.TryLoadMetadataFromModelFile(modelPath, True, logger, data))
+            Else
+                AppendMetadataLog("[METADATA][FILL][DFT][TRY] " & dftPath)
+                ok = Await StaComInvoker.Run(Function() DrawingMetadataService.TryLoadMetadataFromDraftPath(dftPath, True, logger, data))
+            End If
             FlushMetadataLogger(logger)
 
             If Not ok OrElse data Is Nothing Then
-                AppendMetadataLog("[METADATA][FILL][WARN] No se pudo leer el modelo para completar vacios.")
+                AppendMetadataLog("[METADATA][FILL][WARN] No se pudo leer el modelo o el DFT para completar vacios.")
+                MessageBox.Show(Me, "No se pudo leer datos para completar los campos vacios.", "Metadatos", MessageBoxButtons.OK, MessageBoxIcon.Warning)
                 Return
             End If
 
             FillEmptyMetadataUiFields(data)
-            _loadedMetadataLinkedModelPath = modelPath
+            ApplyMetadataMemoryToEmptyUi(applyCajetin:=True, applyPartList:=True)
+            If IsValidSolidEdgeModelPath(modelPath) Then
+                _loadedMetadataLinkedModelPath = modelPath
+            ElseIf IsValidSolidEdgeModelPath(data.LinkedModelPath) Then
+                _loadedMetadataLinkedModelPath = data.LinkedModelPath
+            End If
+            SaveMetadataMemoryFromUi("fill_empty")
             AppendMetadataLog("[METADATA][FILL][OK] Campos vacios completados.")
             SetMetadataStatus("Campos vacios completados", 100, False)
         Catch ex As Exception
@@ -4619,7 +5109,13 @@ Public Class Form1
         Using dialog As New OpenFileDialog()
             dialog.Filter = "Draft (*.dft)|*.dft|Todos (*.*)|*.*"
             dialog.CheckFileExists = True
-            dialog.InitialDirectory = If(Directory.Exists(txtOutputFolder.Text.Trim()), txtOutputFolder.Text.Trim(), Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments))
+            Dim defaultPath As String = ResolveWorkspaceDftPath()
+            If IsExistingDftPath(defaultPath) Then
+                dialog.InitialDirectory = Path.GetDirectoryName(defaultPath)
+                dialog.FileName = Path.GetFileName(defaultPath)
+            ElseIf Directory.Exists(txtOutputFolder.Text.Trim()) Then
+                dialog.InitialDirectory = txtOutputFolder.Text.Trim()
+            End If
 
             If dialog.ShowDialog(Me) <> DialogResult.OK Then Return
 
@@ -4642,9 +5138,11 @@ Public Class Form1
                 End If
 
                 ApplyMetadataToUi(data)
+                ApplyMetadataMemoryToEmptyUi(applyCajetin:=True, applyPartList:=True)
                 txtMetadataDftPath.Text = dialog.FileName
                 _loadedMetadataDftPath = dialog.FileName
                 _loadedMetadataLinkedModelPath = If(data.LinkedModelPath, String.Empty)
+                SaveMetadataMemoryFromUi("load_dft")
                 AppendMetadataLog("[METADATA][DFT][OK] Cajetin y PART_LIST cargados.")
                 SetMetadataStatus("DFT cargado en metadatos", 100, False)
             Catch ex As Exception
@@ -4689,8 +5187,18 @@ Public Class Form1
                 Return
             End If
 
+            Dim reloaded As DrawingMetadataInput = Nothing
+            Dim reloadLogger As New AppLogger()
+            Dim reloadedOk As Boolean = Await StaComInvoker.Run(Function() DrawingMetadataService.TryLoadMetadataFromDraftPath(
+                dftPath, True, reloadLogger, reloaded))
+            FlushMetadataLogger(reloadLogger)
+            If reloadedOk AndAlso reloaded IsNot Nothing Then
+                ApplyMetadataToUi(reloaded)
+            End If
+
             _loadedMetadataDftPath = dftPath
             txtMetadataDftPath.Text = dftPath
+            SaveMetadataMemoryFromUi("apply_dft")
             AppendMetadataLog("[METADATA][APPLY][OK] Metadatos aplicados al DFT.")
             OpenProcessedDraft(dftPath, AddressOf AppendMetadataLog)
             SetMetadataStatus("Metadatos aplicados correctamente", 100, False)
@@ -4783,6 +5291,9 @@ Public Class Form1
 
         tabMain.Visible = True
         tabMain.BringToFront()
+        If btnToggleUiTheme IsNot Nothing Then
+            btnToggleUiTheme.BringToFront()
+        End If
     End Sub
 
     Private Function ResolveWelcomeAssetPath(fileName As String) As String
@@ -4845,6 +5356,7 @@ Public Class Form1
         Dim modelPaths As List(Of String) = GetSelectedModelPaths()
         Dim modelPath As String = If(modelPaths.Count > 0, modelPaths(0), txtModelPath.Text.Trim())
         txtDraftOutputPreview.Text = OutputPathService.BuildDraftOutputPath(modelPath, txtOutputFolder.Text.Trim())
+        SyncMetadataDftPathFromWorkspace()
     End Sub
 
     Private Function IsValidSolidEdgeModelPath(modelPath As String) As Boolean
@@ -4862,6 +5374,7 @@ Public Class Form1
         End If
 
         OpenOutputLocation(dftPath, logAction)
+        SyncMetadataDftPathFromWorkspace(dftPath)
     End Sub
 
     Private Sub OpenOutputLocation(outputFilePath As String, Optional logAction As Action(Of String) = Nothing)
@@ -4983,13 +5496,85 @@ Public Class Form1
         RefreshProgressStatus()
     End Sub
 
+    Private Const DimensionOutputFolderRowHeight As Integer = 34
+
+    Private Sub InitializeDimensioningOutputFolderRow()
+        If txtDimensionOutputFolder IsNot Nothing Then Return
+
+        lblDimensionOutputFolder = New Label() With {
+            .Text = "Carpeta de salida",
+            .AutoSize = True,
+            .Location = New Point(12, 42)
+        }
+
+        txtDimensionOutputFolder = New TextBox() With {
+            .Location = New Point(142, 39),
+            .Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right
+        }
+
+        btnSelectDimensionOutputFolder = New Button() With {
+            .Text = "Seleccionar",
+            .Location = New Point(765, 37),
+            .Size = New Size(75, 23),
+            .Anchor = AnchorStyles.Top Or AnchorStyles.Right,
+            .UseVisualStyleBackColor = True
+        }
+
+        AddHandler btnSelectDimensionOutputFolder.Click, AddressOf btnSelectDimensionOutputFolder_Click
+        AddHandler txtDimensionOutputFolder.TextChanged, AddressOf txtDimensionOutputFolder_TextChanged
+
+        tabDimensioning.Controls.Add(lblDimensionOutputFolder)
+        tabDimensioning.Controls.Add(txtDimensionOutputFolder)
+        tabDimensioning.Controls.Add(btnSelectDimensionOutputFolder)
+
+        ResizeDimensioningOutputFolderRow()
+
+        Dim folder As String = MasterOutputPathService.GetSessionFolder()
+        If String.IsNullOrWhiteSpace(folder) Then folder = MasterOutputPathService.RootFolder
+        txtDimensionOutputFolder.Text = folder
+
+        If btnRunDimPatternRecommended IsNot Nothing Then
+            btnRunDimPatternRecommended.Top = 74
+        End If
+    End Sub
+
+    Private Sub ResizeDimensioningOutputFolderRow()
+        If txtDimensionOutputFolder Is Nothing OrElse btnSelectDimensionOutputFolder Is Nothing Then Return
+        Dim rightMargin As Integer = 12
+        Dim selectWidth As Integer = btnSelectDimensionOutputFolder.Width
+        txtDimensionOutputFolder.Width = Math.Max(120, tabDimensioning.ClientSize.Width - txtDimensionOutputFolder.Left - selectWidth - rightMargin - 6)
+        btnSelectDimensionOutputFolder.Left = Math.Max(txtDimensionOutputFolder.Right + 6, tabDimensioning.ClientSize.Width - selectWidth - rightMargin)
+    End Sub
+
+    Private Sub btnSelectDimensionOutputFolder_Click(sender As Object, e As EventArgs)
+        Using dialog As New FolderBrowserDialog()
+            dialog.Description = "Seleccionar carpeta de salida"
+            Dim currentPath As String = If(txtDimensionOutputFolder Is Nothing, String.Empty, txtDimensionOutputFolder.Text.Trim())
+            If Directory.Exists(currentPath) Then
+                dialog.SelectedPath = currentPath
+            End If
+            If dialog.ShowDialog(Me) <> DialogResult.OK Then Return
+            _dimensionOutputFolderSelectedManually = True
+            txtDimensionOutputFolder.Text = dialog.SelectedPath
+        End Using
+    End Sub
+
+    Private Sub txtDimensionOutputFolder_TextChanged(sender As Object, e As EventArgs)
+        If txtDimensionOutputFolder IsNot Nothing AndAlso txtDimensionOutputFolder.Focused Then
+            _dimensionOutputFolderSelectedManually = True
+        End If
+    End Sub
+
     Private Sub InitializeDimensioningProgressMirror()
         If tabDimensioning Is Nothing OrElse progressDimensioning IsNot Nothing Then Return
+
+        InitializeDimensioningOutputFolderRow()
+        Dim topBase As Integer = 74 + DimensionOutputFolderRowHeight
 
         btnRunUnifiedDimensioningV1 = New Button() With {
             .Name = "btnRunUnifiedDimensioningV1",
             .Text = "Acotar DFT - Motor Unico V1",
-            .Location = New Point(12, 75),
+            .Location = New Point(12, topBase),
             .Size = New Size(Math.Max(100, tabDimensioning.ClientSize.Width - 24), 30),
             .Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right,
             .UseVisualStyleBackColor = True
@@ -4999,7 +5584,7 @@ Public Class Form1
         btnPreviewCleanDimensioningV1 = New Button() With {
             .Name = "btnPreviewCleanDimensioningV1",
             .Text = "Previsualizar plan por vistas - Clean DIM V1",
-            .Location = New Point(12, 111),
+            .Location = New Point(12, topBase + 36),
             .Size = New Size(Math.Max(100, tabDimensioning.ClientSize.Width - 24), 30),
             .Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right,
             .UseVisualStyleBackColor = True
@@ -5009,7 +5594,7 @@ Public Class Form1
         btnRunCleanDimensioningV1 = New Button() With {
             .Name = "btnRunCleanDimensioningV1",
             .Text = "Acotar con nuevo motor limpio - Clean DIM V1",
-            .Location = New Point(12, 147),
+            .Location = New Point(12, topBase + 72),
             .Size = New Size(Math.Max(100, tabDimensioning.ClientSize.Width - 24), 30),
             .Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right,
             .UseVisualStyleBackColor = True
@@ -5019,7 +5604,7 @@ Public Class Form1
         btnRunHybridDimensioningV1 = New Button() With {
             .Name = "btnRunHybridDimensioningV1",
             .Text = "Acotar mezcla multi-vista - Hybrid DIM V1",
-            .Location = New Point(12, 183),
+            .Location = New Point(12, topBase + 108),
             .Size = New Size(Math.Max(100, tabDimensioning.ClientSize.Width - 24), 30),
             .Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right,
             .UseVisualStyleBackColor = True
@@ -5029,7 +5614,7 @@ Public Class Form1
         btnDeleteDraftDimensions = New Button() With {
             .Name = "btnDeleteDraftDimensions",
             .Text = "Borrar cotas del DFT seleccionado",
-            .Location = New Point(12, 219),
+            .Location = New Point(12, topBase + 144),
             .Size = New Size(Math.Max(100, tabDimensioning.ClientSize.Width - 24), 30),
             .Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right,
             .UseVisualStyleBackColor = True
@@ -5039,7 +5624,7 @@ Public Class Form1
         btnRunIntersectionGeometryStudy = New Button() With {
             .Name = "btnRunIntersectionGeometryStudy",
             .Text = "Estudio geométrico de intersecciones",
-            .Location = New Point(12, 255),
+            .Location = New Point(12, topBase + 180),
             .Size = New Size(Math.Max(100, tabDimensioning.ClientSize.Width - 24), 30),
             .Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right,
             .UseVisualStyleBackColor = True
@@ -5049,7 +5634,7 @@ Public Class Form1
         btnRunSdkDimensionMethodLab = New Button() With {
             .Name = "btnRunSdkDimensionMethodLab",
             .Text = "Laboratorio SDK de cotas sobre copias",
-            .Location = New Point(12, 291),
+            .Location = New Point(12, topBase + 216),
             .Size = New Size(Math.Max(100, tabDimensioning.ClientSize.Width - 24), 30),
             .Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right,
             .UseVisualStyleBackColor = True
@@ -5059,7 +5644,7 @@ Public Class Form1
         btnRunPhase1DimensionMatrix = New Button() With {
             .Name = "btnRunPhase1DimensionMatrix",
             .Text = "Motor Matriz Fase 1 (DFT real)",
-            .Location = New Point(12, 327),
+            .Location = New Point(12, topBase + 252),
             .Size = New Size(Math.Max(100, tabDimensioning.ClientSize.Width - 24), 30),
             .Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right,
             .UseVisualStyleBackColor = True
@@ -5067,17 +5652,17 @@ Public Class Form1
         AddHandler btnRunPhase1DimensionMatrix.Click, AddressOf btnRunPhase1DimensionMatrix_Click
 
         lblDimensioningProgressStatus = CreateProgressMirrorStatusLabel()
-        lblDimensioningProgressStatus.Location = New Point(12, 363)
+        lblDimensioningProgressStatus.Location = New Point(12, topBase + 288)
         lblDimensioningProgressStatus.Size = New Size(Math.Max(100, tabDimensioning.ClientSize.Width - 24), 18)
 
         progressDimensioning = CreateProgressMirrorBar()
-        progressDimensioning.Location = New Point(12, 384)
+        progressDimensioning.Location = New Point(12, topBase + 309)
         progressDimensioning.Size = New Size(Math.Max(100, tabDimensioning.ClientSize.Width - 24), 18)
 
         If txtDimensionLog IsNot Nothing Then
-            txtDimensionLog.Location = New Point(12, 409)
+            txtDimensionLog.Location = New Point(12, topBase + 334)
             txtDimensionLog.Size = New Size(Math.Max(100, tabDimensioning.ClientSize.Width - 24),
-                                           Math.Max(120, tabDimensioning.ClientSize.Height - 421))
+                                           Math.Max(120, tabDimensioning.ClientSize.Height - topBase - 346))
         End If
 
         tabDimensioning.Controls.Add(btnRunUnifiedDimensioningV1)
@@ -5332,39 +5917,62 @@ Public Class Form1
             .RowCount = 4,
             .Padding = New Padding(12)
         }
-        rootLayout.RowStyles.Add(New RowStyle(SizeType.Absolute, 94.0F))
+        rootLayout.RowStyles.Add(New RowStyle(SizeType.Absolute, 168.0F))
         rootLayout.RowStyles.Add(New RowStyle(SizeType.Percent, 100.0F))
         rootLayout.RowStyles.Add(New RowStyle(SizeType.Absolute, 104.0F))
         rootLayout.RowStyles.Add(New RowStyle(SizeType.Absolute, 104.0F))
 
-        Dim inputGroup As New GroupBox() With {.Text = "Archivo de entrada", .Dock = DockStyle.Fill}
+        Dim inputGroup As New GroupBox() With {.Text = "Ensamblajes de entrada", .Dock = DockStyle.Fill}
         Dim inputLayout As New TableLayoutPanel() With {
             .Dock = DockStyle.Fill,
             .ColumnCount = 3,
-            .RowCount = 3,
+            .RowCount = 4,
             .Padding = New Padding(8, 6, 8, 6)
         }
-        inputLayout.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 90.0F))
+        inputLayout.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 130.0F))
         inputLayout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
         inputLayout.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 110.0F))
-        inputLayout.RowStyles.Add(New RowStyle(SizeType.Absolute, 28.0F))
-        inputLayout.RowStyles.Add(New RowStyle(SizeType.Absolute, 28.0F))
-        inputLayout.RowStyles.Add(New RowStyle(SizeType.Absolute, 28.0F))
+        inputLayout.RowStyles.Add(New RowStyle(SizeType.Percent, 100.0F))
+        inputLayout.RowStyles.Add(New RowStyle(SizeType.Absolute, 32.0F))
+        inputLayout.RowStyles.Add(New RowStyle(SizeType.Absolute, 32.0F))
+        inputLayout.RowStyles.Add(New RowStyle(SizeType.Absolute, 32.0F))
+
+        lstLaserAsmPaths = New ListBox() With {
+            .Dock = DockStyle.Fill,
+            .SelectionMode = SelectionMode.MultiExtended,
+            .IntegralHeight = False
+        }
+        Dim asmButtonsPanel As New FlowLayoutPanel() With {
+            .Dock = DockStyle.Fill,
+            .FlowDirection = FlowDirection.TopDown,
+            .WrapContents = False,
+            .Margin = New Padding(0),
+            .Padding = New Padding(0)
+        }
+        btnLaserSelectInput = New Button() With {.Text = "Añadir ASM...", .AutoSize = True, .Width = 100}
+        btnLaserRemoveAsm = New Button() With {.Text = "Quitar", .AutoSize = True, .Width = 100}
+        btnLaserClearAsm = New Button() With {.Text = "Limpiar", .AutoSize = True, .Width = 100}
+        asmButtonsPanel.Controls.Add(btnLaserSelectInput)
+        asmButtonsPanel.Controls.Add(btnLaserRemoveAsm)
+        asmButtonsPanel.Controls.Add(btnLaserClearAsm)
 
         txtLaserInputPath = New TextBox() With {.Dock = DockStyle.Fill}
-        btnLaserSelectInput = New Button() With {.Text = "Examinar...", .Dock = DockStyle.Fill}
         lblLaserInputTypeValue = New Label() With {.Text = "-", .AutoSize = True, .Anchor = AnchorStyles.Left}
         txtLaserOutputFolder = New TextBox() With {.Dock = DockStyle.Fill}
         btnLaserSelectOutput = New Button() With {.Text = "Examinar...", .Dock = DockStyle.Fill}
 
-        inputLayout.Controls.Add(New Label() With {.Text = "Archivo", .AutoSize = True, .Anchor = AnchorStyles.Left}, 0, 0)
-        inputLayout.Controls.Add(txtLaserInputPath, 1, 0)
-        inputLayout.Controls.Add(btnLaserSelectInput, 2, 0)
-        inputLayout.Controls.Add(New Label() With {.Text = "Tipo", .AutoSize = True, .Anchor = AnchorStyles.Left}, 0, 1)
-        inputLayout.Controls.Add(lblLaserInputTypeValue, 1, 1)
-        inputLayout.Controls.Add(New Label() With {.Text = "Carpeta salida", .AutoSize = True, .Anchor = AnchorStyles.Left}, 0, 2)
-        inputLayout.Controls.Add(txtLaserOutputFolder, 1, 2)
-        inputLayout.Controls.Add(btnLaserSelectOutput, 2, 2)
+        inputLayout.Controls.Add(New Label() With {.Text = "ASM (varios)", .AutoSize = True, .Anchor = AnchorStyles.Left}, 0, 0)
+        inputLayout.Controls.Add(lstLaserAsmPaths, 1, 0)
+        inputLayout.Controls.Add(asmButtonsPanel, 2, 0)
+        inputLayout.Controls.Add(New Label() With {.Text = "Pieza suelta", .AutoSize = True, .Anchor = AnchorStyles.Left}, 0, 1)
+        inputLayout.Controls.Add(txtLaserInputPath, 1, 1)
+        Dim btnLaserSelectLoose As New Button() With {.Text = "Examinar...", .Dock = DockStyle.Fill}
+        inputLayout.Controls.Add(btnLaserSelectLoose, 2, 1)
+        inputLayout.Controls.Add(New Label() With {.Text = "Tipo", .AutoSize = True, .Anchor = AnchorStyles.Left}, 0, 2)
+        inputLayout.Controls.Add(lblLaserInputTypeValue, 1, 2)
+        inputLayout.Controls.Add(New Label() With {.Text = "Carpeta de salida", .AutoSize = True, .Anchor = AnchorStyles.Left}, 0, 3)
+        inputLayout.Controls.Add(txtLaserOutputFolder, 1, 3)
+        inputLayout.Controls.Add(btnLaserSelectOutput, 2, 3)
         inputGroup.Controls.Add(inputLayout)
 
         Dim piecesGroup As New GroupBox() With {.Text = "Piezas para corte láser (editar antes de generar)", .Dock = DockStyle.Fill}
@@ -5381,19 +5989,21 @@ Public Class Form1
         Dim actionPanel As New FlowLayoutPanel() With {
             .Dock = DockStyle.Fill,
             .FlowDirection = FlowDirection.LeftToRight,
-            .WrapContents = False,
+            .WrapContents = True,
             .Margin = New Padding(0),
             .Padding = New Padding(0)
         }
-        btnLaserScanInput = New Button() With {.Text = "Escanear ASM", .AutoSize = True}
-        btnLaserPrepareDocs = New Button() With {.Text = "Generar DFT/DXF corte", .AutoSize = True}
+        btnLaserScanInput = New Button() With {.Text = "Escanear ASM(s)", .AutoSize = True}
+        btnLaserPrepareDocs = New Button() With {.Text = "Generar DFT corte", .AutoSize = True}
         btnLaserFillMaterial = New Button() With {.Text = "Rellenar material", .AutoSize = True}
+        btnLaserIncludeCommon = New Button() With {.Text = "Incluir comunes", .AutoSize = True}
         actionPanel.Controls.Add(btnLaserScanInput)
         actionPanel.Controls.Add(btnLaserPrepareDocs)
         actionPanel.Controls.Add(btnLaserFillMaterial)
+        actionPanel.Controls.Add(btnLaserIncludeCommon)
 
         lblLaserSummary = New Label() With {
-            .Text = "Escanee un ASM para cargar la tabla.",
+            .Text = "Añada uno o varios ASM y pulse Escanear. Las piezas comunes se marcan en la tabla.",
             .Dock = DockStyle.Fill,
             .AutoEllipsis = True,
             .TextAlign = ContentAlignment.MiddleLeft
@@ -5461,13 +6071,28 @@ Public Class Form1
         SetupLaserGrid()
         AddHandler _laserUiTimer.Tick, AddressOf HandleLaserUiTimerTick
         AddHandler btnLaserSelectInput.Click, AddressOf btnLaserSelectInput_Click
+        AddHandler btnLaserSelectLoose.Click, AddressOf btnLaserSelectLooseInput_Click
+        AddHandler btnLaserRemoveAsm.Click, AddressOf btnLaserRemoveAsm_Click
+        AddHandler btnLaserClearAsm.Click, AddressOf btnLaserClearAsm_Click
         AddHandler btnLaserSelectOutput.Click, AddressOf btnLaserSelectOutput_Click
+        AddHandler txtLaserOutputFolder.TextChanged, AddressOf txtLaserOutputFolder_TextChanged
         AddHandler btnLaserScanInput.Click, AddressOf btnLaserScanInput_Click
         AddHandler btnLaserFillMaterial.Click, AddressOf btnLaserFillMaterial_Click
+        AddHandler btnLaserIncludeCommon.Click, AddressOf btnLaserIncludeCommon_Click
         AddHandler btnLaserPrepareDocs.Click, AddressOf btnLaserPrepareDocs_Click
+
+        Dim laserFolder As String = MasterOutputPathService.GetSessionFolder()
+        If String.IsNullOrWhiteSpace(laserFolder) Then laserFolder = MasterOutputPathService.RootFolder
+        txtLaserOutputFolder.Text = laserFolder
 
         Dim insertIndex As Integer = Math.Min(2, tabMain.TabPages.Count)
         tabMain.TabPages.Insert(insertIndex, _tabLaserCut)
+    End Sub
+
+    Private Sub txtLaserOutputFolder_TextChanged(sender As Object, e As EventArgs)
+        If txtLaserOutputFolder IsNot Nothing AndAlso txtLaserOutputFolder.Focused Then
+            _laserOutputFolderSelectedManually = True
+        End If
     End Sub
 
     Private Sub SetupLaserGrid()
@@ -5476,6 +6101,8 @@ Public Class Form1
         dgvLaserPieces.Columns.Clear()
         dgvLaserPieces.AutoGenerateColumns = False
         dgvLaserPieces.Columns.Add(New DataGridViewCheckBoxColumn() With {.Name = "colLaserInclude", .HeaderText = "Incluir", .Width = 60, .FillWeight = 40.0F})
+        dgvLaserPieces.Columns.Add(New DataGridViewTextBoxColumn() With {.Name = "colLaserAsmHits", .HeaderText = "Nº ASM", .ReadOnly = True, .FillWeight = 35.0F})
+        dgvLaserPieces.Columns.Add(New DataGridViewTextBoxColumn() With {.Name = "colLaserAssemblies", .HeaderText = "Ensamblajes", .ReadOnly = True, .FillWeight = 90.0F})
         dgvLaserPieces.Columns.Add(New DataGridViewTextBoxColumn() With {.Name = "colLaserName", .HeaderText = "Nombre pieza", .ReadOnly = True, .FillWeight = 120.0F})
         dgvLaserPieces.Columns.Add(New DataGridViewTextBoxColumn() With {.Name = "colLaserPath", .HeaderText = "Ruta fichero", .ReadOnly = True, .FillWeight = 180.0F})
         dgvLaserPieces.Columns.Add(New DataGridViewTextBoxColumn() With {.Name = "colLaserType", .HeaderText = "Tipo", .ReadOnly = True, .FillWeight = 40.0F})
@@ -5491,15 +6118,93 @@ Public Class Form1
 
     Private Sub btnLaserSelectInput_Click(sender As Object, e As EventArgs)
         Using dlg As New OpenFileDialog()
-            dlg.Filter = "Modelos Solid Edge|*.asm;*.par;*.psm|ASM|*.asm|PAR|*.par|PSM|*.psm"
-            dlg.Title = "Seleccionar archivo para corte láser"
+            dlg.Filter = "Ensamblajes (*.asm)|*.asm"
+            dlg.Title = "Añadir ensamblajes para corte láser"
+            dlg.Multiselect = True
+            If dlg.ShowDialog(Me) <> DialogResult.OK Then Return
+
+            For Each selectedPath In dlg.FileNames
+                AddLaserAsmPath(selectedPath)
+            Next
+
+            If lstLaserAsmPaths.Items.Count > 0 AndAlso String.IsNullOrWhiteSpace(txtLaserOutputFolder.Text) Then
+                txtLaserOutputFolder.Text = OutputPathService.BuildDefaultOutputFolder(CStr(lstLaserAsmPaths.Items(0)))
+            End If
+            RefreshLaserInputTypeLabel()
+        End Using
+    End Sub
+
+    Private Sub btnLaserRemoveAsm_Click(sender As Object, e As EventArgs)
+        If lstLaserAsmPaths Is Nothing OrElse lstLaserAsmPaths.SelectedItems.Count = 0 Then Return
+        Dim selected = lstLaserAsmPaths.SelectedItems.Cast(Of Object)().ToList()
+        For Each item In selected
+            lstLaserAsmPaths.Items.Remove(item)
+        Next
+        RefreshLaserInputTypeLabel()
+    End Sub
+
+    Private Sub btnLaserClearAsm_Click(sender As Object, e As EventArgs)
+        If lstLaserAsmPaths IsNot Nothing Then lstLaserAsmPaths.Items.Clear()
+        RefreshLaserInputTypeLabel()
+    End Sub
+
+    Private Sub AddLaserAsmPath(asmPath As String)
+        If lstLaserAsmPaths Is Nothing OrElse String.IsNullOrWhiteSpace(asmPath) Then Return
+        If Not File.Exists(asmPath) Then Return
+        If Not asmPath.EndsWith(".asm", StringComparison.OrdinalIgnoreCase) Then Return
+
+        For Each existing As String In lstLaserAsmPaths.Items
+            If String.Equals(existing, asmPath, StringComparison.OrdinalIgnoreCase) Then Return
+        Next
+
+        lstLaserAsmPaths.Items.Add(asmPath)
+        AppendLaserLog("[LASER][UI][ASM][ADD] " & asmPath)
+    End Sub
+
+    Private Function GetLaserAsmPathsToScan() As List(Of String)
+        Dim paths As New List(Of String)()
+        If lstLaserAsmPaths IsNot Nothing Then
+            For Each item In lstLaserAsmPaths.Items
+                Dim asmPath As String = Convert.ToString(item).Trim()
+                If asmPath.Length > 0 AndAlso File.Exists(asmPath) Then
+                    paths.Add(asmPath)
+                End If
+            Next
+        End If
+        Return paths
+    End Function
+
+    Private Sub RefreshLaserInputTypeLabel()
+        If lblLaserInputTypeValue Is Nothing Then Return
+        Dim asmCount As Integer = If(lstLaserAsmPaths Is Nothing, 0, lstLaserAsmPaths.Items.Count)
+        Dim loosePath As String = If(txtLaserInputPath Is Nothing, "", txtLaserInputPath.Text).Trim()
+        If asmCount > 0 AndAlso Not String.IsNullOrWhiteSpace(loosePath) Then
+            lblLaserInputTypeValue.Text = asmCount.ToString(CultureInfo.InvariantCulture) & " ASM + " &
+                Path.GetExtension(loosePath).TrimStart("."c).ToUpperInvariant()
+        ElseIf asmCount > 0 Then
+            lblLaserInputTypeValue.Text = asmCount.ToString(CultureInfo.InvariantCulture) & " ASM"
+        ElseIf Not String.IsNullOrWhiteSpace(loosePath) Then
+            lblLaserInputTypeValue.Text = Path.GetExtension(loosePath).TrimStart("."c).ToUpperInvariant()
+        Else
+            lblLaserInputTypeValue.Text = "-"
+        End If
+    End Sub
+
+    Private Function GetLaserSourceAssemblySummary() As String
+        If _laserScannedAsmPaths IsNot Nothing AndAlso _laserScannedAsmPaths.Count > 0 Then
+            Return String.Join("; ", _laserScannedAsmPaths)
+        End If
+        Return If(txtLaserInputPath Is Nothing, "", txtLaserInputPath.Text).Trim()
+    End Function
+
+    Private Sub btnLaserSelectLooseInput_Click(sender As Object, e As EventArgs)
+        Using dlg As New OpenFileDialog()
+            dlg.Filter = "Modelos Solid Edge|*.par;*.psm|PAR|*.par|PSM|*.psm"
+            dlg.Title = "Seleccionar pieza suelta para corte láser"
             If dlg.ShowDialog(Me) <> DialogResult.OK Then Return
             txtLaserInputPath.Text = dlg.FileName
-            lblLaserInputTypeValue.Text = Path.GetExtension(dlg.FileName).TrimStart("."c).ToUpperInvariant()
-            If String.IsNullOrWhiteSpace(txtLaserOutputFolder.Text) Then
-                txtLaserOutputFolder.Text = OutputPathService.BuildDefaultOutputFolder(dlg.FileName)
-            End If
-            AppendLaserLog("[LASER][UI][INPUT] " & dlg.FileName)
+            RefreshLaserInputTypeLabel()
+            AppendLaserLog("[LASER][UI][LOOSE] " & dlg.FileName)
         End Using
     End Sub
 
@@ -5510,80 +6215,121 @@ Public Class Form1
                 dlg.SelectedPath = txtLaserOutputFolder.Text
             End If
             If dlg.ShowDialog(Me) <> DialogResult.OK Then Return
+            _laserOutputFolderSelectedManually = True
             txtLaserOutputFolder.Text = dlg.SelectedPath
             AppendLaserLog("[LASER][UI][OUTPUT] " & dlg.SelectedPath)
         End Using
     End Sub
 
     Private Async Sub btnLaserScanInput_Click(sender As Object, e As EventArgs)
-        Dim inputPath As String = If(txtLaserInputPath Is Nothing, "", txtLaserInputPath.Text).Trim()
-        If String.IsNullOrWhiteSpace(inputPath) OrElse Not File.Exists(inputPath) Then
-            MessageBox.Show(Me, "Seleccione un archivo ASM, PAR o PSM válido.", "Corte láser", MessageBoxButtons.OK, MessageBoxIcon.Information)
+        Dim asmPaths As List(Of String) = GetLaserAsmPathsToScan()
+        Dim loosePath As String = If(txtLaserInputPath Is Nothing, "", txtLaserInputPath.Text).Trim()
+
+        If asmPaths.Count = 0 AndAlso (String.IsNullOrWhiteSpace(loosePath) OrElse Not File.Exists(loosePath)) Then
+            MessageBox.Show(Me,
+                            "Añada uno o varios ASM con «Añadir ASM...» o indique una pieza suelta PAR/PSM.",
+                            "Corte láser",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Information)
             Return
         End If
 
         If String.IsNullOrWhiteSpace(txtLaserOutputFolder.Text) Then
-            txtLaserOutputFolder.Text = OutputPathService.BuildDefaultOutputFolder(inputPath)
+            Dim seedPath As String = If(asmPaths.Count > 0, asmPaths(0), loosePath)
+            txtLaserOutputFolder.Text = OutputPathService.BuildDefaultOutputFolder(seedPath)
         End If
 
         Dim logger As New AppLogger(AddressOf AppendLaserLog)
         Dim service As New LaserCutPreparationService(logger)
-        Dim ext As String = Path.GetExtension(inputPath).ToLowerInvariant()
+        Dim outputFolder As String = txtLaserOutputFolder.Text.Trim()
+        Dim excludeKeywords = ReadAssemblyExcludeKeywords()
 
         Try
             txtLaserLog.Clear()
             ResetLaserProgress()
             SetLaserStatus("Escaneando piezas para corte láser...", 10)
-            StartLaserOperation(1, "Escaneo")
-            lblLaserInputTypeValue.Text = ext.TrimStart("."c).ToUpperInvariant()
+            StartLaserOperation(Math.Max(1, asmPaths.Count), "Escaneo")
+            RefreshLaserInputTypeLabel()
 
-            If String.Equals(ext, ".asm", StringComparison.OrdinalIgnoreCase) Then
-                Dim items = Await StaComInvoker.Run(Function()
-                                                        Return AssemblyComponentService.LoadAssemblyComponentItems(inputPath, True, False, logger)
-                                                    End Function).ConfigureAwait(True)
-                _laserPieces = service.BuildPieceListFromComponentItems(items, txtLaserOutputFolder.Text.Trim())
-                _laserHardware = service.BuildHardwareListFromComponentItems(items)
+            AppendLaserLog("[LASER][FILTER][KEYWORDS] count=" & excludeKeywords.Count.ToString(CultureInfo.InvariantCulture))
+            _laserScannedAsmPaths = New List(Of String)(asmPaths)
+
+            Dim pieceListsByAsm As New List(Of KeyValuePair(Of String, List(Of LaserCutPieceInfo)))()
+            Dim hardwareLists As New List(Of List(Of AssemblyHardwareItem))()
+
+            If asmPaths.Count > 0 Then
+                Dim asmIndex As Integer = 0
+
+                For Each asmPath In asmPaths
+                    asmIndex += 1
+                    SetLaserStatus("Escaneando ASM " & asmIndex.ToString(CultureInfo.InvariantCulture) &
+                                   "/" & asmPaths.Count.ToString(CultureInfo.InvariantCulture) & "...", 10 + ((asmIndex * 50) \ Math.Max(1, asmPaths.Count)))
+                    AppendLaserLog("[LASER][ASM][SCAN] " & asmPath)
+
+                    Dim items = Await StaComInvoker.Run(Function()
+                                                            Return AssemblyComponentService.LoadAssemblyComponentItems(asmPath, True, False, logger)
+                                                        End Function).ConfigureAwait(True)
+
+                    Dim asmPieces = service.BuildPieceListFromComponentItems(
+                        items, outputFolder, excludeKeywords, asmPath, applyIncludeFilters:=False)
+                    pieceListsByAsm.Add(New KeyValuePair(Of String, List(Of LaserCutPieceInfo))(asmPath, asmPieces))
+                    hardwareLists.Add(service.BuildHardwareListFromComponentItems(items))
+                Next
             Else
-                Dim fakeItems As New List(Of AssemblyComponentItem) From {
-                    New AssemblyComponentItem With {
-                        .FullPath = inputPath,
-                        .Kind = If(String.Equals(ext, ".psm", StringComparison.OrdinalIgnoreCase), "PSM", "PAR"),
-                        .DisplayName = Path.GetFileName(inputPath),
-                        .OccurrenceCount = 1
-                    }
-                }
-                _laserPieces = service.BuildPieceListFromComponentItems(fakeItems, txtLaserOutputFolder.Text.Trim())
-                _laserHardware = New List(Of AssemblyHardwareItem)()
+                _laserScannedAsmPaths.Clear()
             End If
 
+            If Not String.IsNullOrWhiteSpace(loosePath) AndAlso File.Exists(loosePath) Then
+                Dim looseExt As String = Path.GetExtension(loosePath).ToLowerInvariant()
+                If Not String.Equals(looseExt, ".asm", StringComparison.OrdinalIgnoreCase) Then
+                    Dim fakeItems As New List(Of AssemblyComponentItem) From {
+                        New AssemblyComponentItem With {
+                            .FullPath = loosePath,
+                            .Kind = If(String.Equals(looseExt, ".psm", StringComparison.OrdinalIgnoreCase), "PSM", "PAR"),
+                            .DisplayName = Path.GetFileName(loosePath),
+                            .OccurrenceCount = 1
+                        }
+                    }
+                    Dim loosePieces = service.BuildPieceListFromComponentItems(
+                        fakeItems, outputFolder, excludeKeywords, applyIncludeFilters:=False)
+                    pieceListsByAsm.Add(New KeyValuePair(Of String, List(Of LaserCutPieceInfo))("(pieza suelta)", loosePieces))
+                End If
+            End If
+
+            If pieceListsByAsm.Count = 0 Then
+                MessageBox.Show(Me, "No se encontraron piezas para cargar.", "Corte láser", MessageBoxButtons.OK, MessageBoxIcon.Information)
+                Return
+            End If
+
+            If pieceListsByAsm.Count = 1 Then
+                _laserPieces = pieceListsByAsm(0).Value
+                LaserCutPartFilters.ApplyIncludeFilters(_laserPieces, excludeKeywords, AddressOf AppendLaserLog)
+            Else
+                _laserPieces = service.MergePieceListsFromAssemblies(pieceListsByAsm, excludeKeywords)
+            End If
+
+            _laserHardware = service.MergeHardwareLists(hardwareLists)
+
             _laserTotalItems = Math.Max(1, _laserPieces.Count)
-            SetLaserStatus("Leyendo espesores y materiales...", 35)
+            SetLaserStatus("Leyendo espesores y materiales...", 70)
 
             Await StaComInvoker.Run(Function()
-                                        service.FillThicknessesFromDraftsAndModels(_laserPieces, txtLaserOutputFolder.Text.Trim(), False)
+                                        service.FillThicknessesFromDraftsAndModels(_laserPieces, outputFolder, False)
                                         Return True
                                     End Function).ConfigureAwait(True)
 
-            For Each piece In _laserPieces
-                If piece Is Nothing Then Continue For
-                If piece.HasFlatPattern Is Nothing Then
-                    piece.HasFlatPattern = If(String.Equals(piece.FileType, "PSM", StringComparison.OrdinalIgnoreCase), True, CType(Nothing, Boolean?))
-                End If
-                If piece.IsBent Is Nothing AndAlso String.Equals(piece.FileType, "PSM", StringComparison.OrdinalIgnoreCase) Then
-                    piece.IsBent = False
-                End If
-                If piece.ThicknessMm.HasValue AndAlso piece.ThicknessMm.Value > 0 Then
-                    If String.IsNullOrWhiteSpace(piece.Status) OrElse String.Equals(piece.Status, "Falta espesor", StringComparison.OrdinalIgnoreCase) Then
-                        piece.Status = "Listo"
-                    End If
-                ElseIf String.IsNullOrWhiteSpace(piece.Status) Then
-                    piece.Status = "Falta espesor"
-                End If
-            Next
-
+            FinalizeLaserPiecesAfterScan()
             BindLaserGrid()
             SetLaserStatus("Piezas preparadas para revisión.", 100)
-            AppendLaserLog("[LASER][SCAN][OK] piezas=" & _laserPieces.Count.ToString(CultureInfo.InvariantCulture) &
+
+            Dim includedCount As Integer = _laserPieces.Where(Function(p) p IsNot Nothing AndAlso p.Include).Count()
+            Dim filteredCount As Integer = _laserPieces.Count - includedCount
+            Dim commonCount As Integer = _laserPieces.Where(Function(p) p IsNot Nothing AndAlso p.IsCommonAcrossAssemblies()).Count()
+            AppendLaserLog("[LASER][SCAN][OK] asm=" & _laserScannedAsmPaths.Count.ToString(CultureInfo.InvariantCulture) &
+                           " piezas=" & _laserPieces.Count.ToString(CultureInfo.InvariantCulture) &
+                           " comunes=" & commonCount.ToString(CultureInfo.InvariantCulture) &
+                           " incluidas=" & includedCount.ToString(CultureInfo.InvariantCulture) &
+                           " filtradas=" & filteredCount.ToString(CultureInfo.InvariantCulture) &
                            " hardware=" & _laserHardware.Count.ToString(CultureInfo.InvariantCulture))
         Catch ex As Exception
             SetLaserStatus("Error al escanear piezas.", 0)
@@ -5633,23 +6379,54 @@ Public Class Form1
         SyncLaserGridToModel()
 
         BeginMasterOutputSession("laser", AddressOf AppendLaserLog)
-        Dim inputPath As String = If(txtLaserInputPath Is Nothing, "", txtLaserInputPath.Text).Trim()
+        Dim inputPath As String = GetLaserSourceAssemblySummary()
         Dim outputFolder As String = MasterOutputPathService.GetSessionFolder()
+        Dim draftSearchRoot As String = If(txtLaserOutputFolder Is Nothing, "", txtLaserOutputFolder.Text).Trim()
 
         If Not EnsureLaserThicknesses() Then Return
 
+        Dim templateDft As String = If(txtCleanTemplateDftPath Is Nothing, "", txtCleanTemplateDftPath.Text).Trim()
+        If String.IsNullOrWhiteSpace(templateDft) Then templateDft = AppDefaults.DefaultCleanTemplate
+        If Not File.Exists(templateDft) Then
+            MessageBox.Show(Me, "No existe la plantilla DXF_LIMPIO:" & Environment.NewLine & templateDft, "Corte láser", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            Return
+        End If
+
         Dim logger As New AppLogger(AddressOf AppendLaserLog)
-        Dim service As New LaserCutPreparationService(logger)
+        Dim sheetService As New LaserCutSheetService(logger)
         Dim includedCount As Integer = _laserPieces.Where(Function(p) p IsNot Nothing AndAlso p.Include).Count()
 
         Try
             ResetLaserProgress()
-            StartLaserOperation(Math.Max(1, includedCount), "Preparando documentación")
-            SetLaserStatus("Creando carpeta y listados de corte láser...", 15)
+            StartLaserOperation(Math.Max(1, includedCount), "Generando plano de corte láser")
+            SetLaserStatus("Creando Piezas a pedir de Corte.dft (vistas 1:1 por espesor)...", 15)
 
-            Dim result = Await Task.Run(Function()
-                                            Return service.PrepareLaserDocumentation(_laserPieces, _laserHardware, outputFolder, inputPath)
-                                        End Function).ConfigureAwait(True)
+            Dim piecesCopy = _laserPieces.ToList()
+            Dim hardwareCopy = If(_laserHardware, New List(Of AssemblyHardwareItem)()).ToList()
+
+            Dim result = Await StaComInvoker.Run(Function()
+                                                     OleMessageFilter.Register()
+                                                     Try
+                                                         Dim session As New SolidEdgeSession(logger)
+                                                         If Not session.Connect(True) Then
+                                                             Throw New InvalidOperationException("No se pudo conectar con Solid Edge.")
+                                                         End If
+                                                         Return sheetService.GenerateLaserCutSheet(
+                                                             session.ApplicationObject,
+                                                             piecesCopy,
+                                                             outputFolder,
+                                                             templateDft,
+                                                             True,
+                                                             inputPath,
+                                                             hardwareCopy,
+                                                             draftSearchRoot)
+                                                     Finally
+                                                         Try : OleMessageFilter.Revoke() : Catch : End Try
+                                                     End Try
+                                                 End Function).ConfigureAwait(True)
+
+            _laserPieces = piecesCopy
+            BindLaserGrid()
 
             If result Is Nothing OrElse Not result.Success Then
                 Throw New InvalidOperationException(If(result Is Nothing, "No se ha generado ningún resultado.", result.ErrorMessage))
@@ -5657,9 +6434,11 @@ Public Class Form1
 
             SetLaserStatus("Documentación generada correctamente.", 100)
             AppendLaserLog("[LASER][GENERATE][OK] carpeta=" & result.OutputFolder)
+            If Not String.IsNullOrWhiteSpace(result.DftPath) Then AppendLaserLog("[LASER][DFT] " & result.DftPath)
             If Not String.IsNullOrWhiteSpace(result.ExcelListPath) Then AppendLaserLog("[LASER][LIST][PIECES] " & result.ExcelListPath)
             If Not String.IsNullOrWhiteSpace(result.HardwareListPath) Then AppendLaserLog("[LASER][LIST][HARDWARE] " & result.HardwareListPath)
             If Not String.IsNullOrWhiteSpace(result.BendListPath) Then AppendLaserLog("[LASER][LIST][BEND] " & result.BendListPath)
+            If Not String.IsNullOrWhiteSpace(result.LaserLogPath) Then AppendLaserLog("[LASER][LOG] " & result.LaserLogPath)
             OpenOutputLocation(result.OutputFolder, AddressOf AppendLaserLog)
         Catch ex As Exception
             SetLaserStatus("Error al preparar documentación.", 0)
@@ -5702,6 +6481,58 @@ Public Class Form1
         Return True
     End Function
 
+    Private Sub FinalizeLaserPiecesAfterScan()
+        For Each piece In _laserPieces
+            If piece Is Nothing Then Continue For
+
+            If piece.HasFlatPattern Is Nothing Then
+                piece.HasFlatPattern = If(String.Equals(piece.FileType, "PSM", StringComparison.OrdinalIgnoreCase), True, CType(Nothing, Boolean?))
+            End If
+            If piece.IsBent Is Nothing AndAlso String.Equals(piece.FileType, "PSM", StringComparison.OrdinalIgnoreCase) Then
+                piece.IsBent = False
+            End If
+            If piece.ThicknessMm.HasValue AndAlso piece.ThicknessMm.Value > 0 Then
+                If String.IsNullOrWhiteSpace(piece.Status) OrElse String.Equals(piece.Status, "Falta espesor", StringComparison.OrdinalIgnoreCase) Then
+                    piece.Status = "Listo"
+                End If
+            ElseIf String.IsNullOrWhiteSpace(piece.Status) Then
+                piece.Status = "Falta espesor"
+            End If
+
+            If piece.IsCommonAcrossAssemblies() AndAlso If(piece.Notes, "").IndexOf("común", StringComparison.OrdinalIgnoreCase) < 0 Then
+                If String.IsNullOrWhiteSpace(piece.Notes) Then
+                    piece.Notes = "Pieza común en " & piece.AssemblyHitCount.ToString(CultureInfo.InvariantCulture) & " ASM"
+                Else
+                    piece.Notes = piece.Notes & " | Común en " & piece.AssemblyHitCount.ToString(CultureInfo.InvariantCulture) & " ASM"
+                End If
+            End If
+        Next
+    End Sub
+
+    Private Sub btnLaserIncludeCommon_Click(sender As Object, e As EventArgs)
+        If _laserPieces Is Nothing OrElse _laserPieces.Count = 0 Then
+            MessageBox.Show(Me, "Primero escanee uno o varios ASM.", "Corte láser", MessageBoxButtons.OK, MessageBoxIcon.Information)
+            Return
+        End If
+
+        Dim minimumHits As Integer = 2
+        If _laserScannedAsmPaths IsNot Nothing AndAlso _laserScannedAsmPaths.Count > 1 Then
+            minimumHits = 2
+        End If
+
+        Dim updated As Integer = 0
+        For Each piece In _laserPieces
+            If piece Is Nothing Then Continue For
+            If piece.AssemblyHitCount >= minimumHits Then
+                piece.Include = True
+                updated += 1
+            End If
+        Next
+
+        BindLaserGrid()
+        AppendLaserLog("[LASER][UI][COMMON][INCLUDE] piezas=" & updated.ToString(CultureInfo.InvariantCulture))
+    End Sub
+
     Private Sub BindLaserGrid()
         If dgvLaserPieces Is Nothing Then Return
 
@@ -5717,6 +6548,8 @@ Public Class Form1
                                              If(piece.ThicknessText, ""))
             Dim rowIndex As Integer = dgvLaserPieces.Rows.Add(
                 piece.Include,
+                piece.AssemblyHitCount.ToString(CultureInfo.InvariantCulture),
+                piece.GetSourceAssembliesDisplay(),
                 piece.FileNameNoExt,
                 piece.FilePath,
                 piece.FileType,
@@ -5728,6 +6561,9 @@ Public Class Form1
                 piece.Status,
                 If(piece.Notes, ""))
             dgvLaserPieces.Rows(rowIndex).Tag = index
+            If piece.IsCommonAcrossAssemblies() Then
+                dgvLaserPieces.Rows(rowIndex).DefaultCellStyle.BackColor = Color.FromArgb(232, 245, 233)
+            End If
         Next
 
         UpdateLaserSummary()
@@ -5781,14 +6617,20 @@ Public Class Form1
         If lblLaserSummary Is Nothing Then Return
 
         Dim included = _laserPieces.Where(Function(p) p IsNot Nothing AndAlso p.Include).ToList()
+        Dim filteredCount As Integer = _laserPieces.Where(Function(p) p IsNot Nothing AndAlso Not p.Include).Count()
         Dim totalQty As Integer = included.Sum(Function(p) Math.Max(1, p.Quantity))
         Dim missingThickness As Integer = Enumerable.Count(included, Function(p) Not p.ThicknessMm.HasValue OrElse p.ThicknessMm.Value <= 0)
         Dim psmCount As Integer = Enumerable.Count(included, Function(p) String.Equals(p.FileType, "PSM", StringComparison.OrdinalIgnoreCase))
         Dim parCount As Integer = Enumerable.Count(included, Function(p) String.Equals(p.FileType, "PAR", StringComparison.OrdinalIgnoreCase))
 
+        Dim commonCount As Integer = _laserPieces.Where(Function(p) p IsNot Nothing AndAlso p.IsCommonAcrossAssemblies()).Count()
+
         lblLaserSummary.Text = String.Format(CultureInfo.InvariantCulture,
-                                             "Incluidas={0} | Cantidad={1} | PAR={2} | PSM={3} | Espesores pendientes={4} | Hardware/comercial={5}",
+                                             "ASM escaneados={0} | Incluidas={1} | Filtradas={2} | Comunes={3} | Cantidad={4} | PAR={5} | PSM={6} | Espesores pendientes={7} | Hardware/comercial={8}",
+                                             If(_laserScannedAsmPaths Is Nothing, 0, _laserScannedAsmPaths.Count),
                                              included.Count,
+                                             filteredCount,
+                                             commonCount,
                                              totalQty,
                                              parCount,
                                              psmCount,
@@ -5876,14 +6718,77 @@ Public Class Form1
         End If
     End Sub
 
+    Private Sub InitializeConfigurationAnalyzeDftButton()
+        If btnAnalyzeDft IsNot Nothing Then Return
+
+        btnAnalyzeDft = New Button() With {
+            .Text = "Analizar DFT",
+            .Left = 12,
+            .Top = 294,
+            .Width = Math.Max(200, tabConfiguration.ClientSize.Width - 24),
+            .Height = 30,
+            .Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right
+        }
+        tabConfiguration.Controls.Add(btnAnalyzeDft)
+        AddHandler btnAnalyzeDft.Click, AddressOf btnAnalyzeDft_Click
+    End Sub
+
+    Private Async Sub btnAnalyzeDft_Click(sender As Object, e As EventArgs)
+        Dim dftPath As String = String.Empty
+        Dim selected = GetSelectedDimensionDftPaths()
+        If selected.Count > 0 Then
+            dftPath = selected(0)
+        End If
+
+        Using dialog As New OpenFileDialog()
+            dialog.Filter = "Draft (*.dft)|*.dft|Todos (*.*)|*.*"
+            dialog.CheckFileExists = True
+            If File.Exists(dftPath) Then
+                dialog.InitialDirectory = Path.GetDirectoryName(dftPath)
+                dialog.FileName = Path.GetFileName(dftPath)
+            End If
+            If dialog.ShowDialog(Me) <> DialogResult.OK Then Return
+            dftPath = dialog.FileName
+        End Using
+
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then Return
+
+        BeginMasterOutputSession("analizar_dft", AddressOf AppendLog)
+        SetConfigurationProgress(5, "Analizando DFT...")
+        btnAnalyzeDft.Enabled = False
+
+        Dim logger As New AppLogger(AddressOf AppendLog)
+        Dim outputFolder As String = MasterOutputPathService.GetSessionFolder()
+
+        Try
+            Dim ok As Boolean = Await Task.Run(
+                Function() DftAuditService.AnalyzeDft(dftPath, logger, keepSolidEdgeVisible:=True, outputFolder))
+            SetConfigurationProgress(100, If(ok, "Análisis DFT completado", "Análisis DFT con errores"))
+            If ok Then
+                AppendLog("[DFT][AUDIT][UI] Revisa audit_*.txt y geometry_*.txt en: " & outputFolder)
+            End If
+        Catch ex As Exception
+            AppendLog("[DFT][AUDIT][UI][FAIL] " & ex.Message)
+            SetConfigurationProgress(100, "Error al analizar DFT")
+        Finally
+            btnAnalyzeDft.Enabled = True
+        End Try
+    End Sub
+
+    Private Sub SetConfigurationProgress(value As Integer, status As String)
+        If progressConfiguration IsNot Nothing Then progressConfiguration.Value = Math.Max(0, Math.Min(100, value))
+        If lblConfigurationProgressStatus IsNot Nothing Then lblConfigurationProgressStatus.Text = status
+    End Sub
+
     Private Sub InitializeConfigurationExtensions()
+        InitializeConfigurationAnalyzeDftButton()
         InitializeConfigurationThemeControls()
         If txtConfigAssemblyKeywords IsNot Nothing Then Return
 
         Dim group As New GroupBox() With {
             .Text = "Palabras tabu para conjuntos / subconjuntos",
             .Left = 12,
-            .Top = 220,
+            .Top = 334,
             .Width = Math.Max(360, tabConfiguration.ClientSize.Width - 24),
             .Height = 180,
             .Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right
@@ -5907,7 +6812,7 @@ Public Class Form1
             .Anchor = AnchorStyles.Top Or AnchorStyles.Right
         }
         Dim helpLabel As New Label() With {
-            .Text = "Una palabra por línea. Se usan para auto-desmarcar piezas al escanear ASM.",
+            .Text = "Una palabra por línea. Se usan para auto-desmarcar piezas al escanear ASM (pestañas Conjuntos y Corte láser).",
             .Left = 12,
             .Top = 144,
             .Width = group.ClientSize.Width - 24,
@@ -5937,7 +6842,7 @@ Public Class Form1
         _configurationThemeGroup = New GroupBox() With {
             .Text = "Apariencia",
             .Left = 12,
-            .Top = 140,
+            .Top = 218,
             .Width = Math.Max(360, tabConfiguration.ClientSize.Width - 24),
             .Height = 68,
             .Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right
@@ -5969,4 +6874,237 @@ Public Class Form1
 
         tabMain.TabPages.Add(_tabEspira)
     End Sub
+
+    Private Sub InitializeWorkContextControls()
+        If _workContextGroup IsNot Nothing Then Return
+
+        _workContextGroup = New GroupBox() With {
+            .Text = "Cliente / entorno de trabajo (carpeta de salida y cajetín fijo)",
+            .Left = 12,
+            .Top = 12,
+            .Width = Math.Max(360, tabConfiguration.ClientSize.Width - 24),
+            .Height = 198,
+            .Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right
+        }
+
+        Dim lblProfile As New Label() With {.Text = "Perfil activo", .Left = 12, .Top = 28, .Width = 90}
+        cmbWorkContext = New ComboBox() With {
+            .Left = 108,
+            .Top = 24,
+            .Width = Math.Max(180, _workContextGroup.ClientSize.Width - 320),
+            .DropDownStyle = ComboBoxStyle.DropDownList,
+            .Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right
+        }
+
+        Dim btnWorkContextNew As New Button() With {.Text = "Nuevo", .Left = Math.Max(290, _workContextGroup.ClientSize.Width - 206), .Top = 23, .Width = 60, .Anchor = AnchorStyles.Top Or AnchorStyles.Right}
+        Dim btnWorkContextEdit As New Button() With {.Text = "Editar", .Left = Math.Max(356, _workContextGroup.ClientSize.Width - 140), .Top = 23, .Width = 60, .Anchor = AnchorStyles.Top Or AnchorStyles.Right}
+        Dim btnWorkContextDelete As New Button() With {.Text = "Eliminar", .Left = Math.Max(422, _workContextGroup.ClientSize.Width - 74), .Top = 23, .Width = 62, .Anchor = AnchorStyles.Top Or AnchorStyles.Right}
+
+        Dim lblRoot As New Label() With {.Text = "Carpeta base", .Left = 12, .Top = 62, .Width = 90}
+        txtWorkContextOutputRoot = New TextBox() With {
+            .Left = 108,
+            .Top = 58,
+            .Width = Math.Max(180, _workContextGroup.ClientSize.Width - 124),
+            .ReadOnly = True,
+            .BackColor = SystemColors.ControlLightLight,
+            .Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right
+        }
+
+        Dim hint As New Label() With {
+            .Text = "Cada perfil define dónde se guardan los DFT (carpeta base + subcarpeta con fecha/hora) y qué campos del cajetín son siempre iguales.",
+            .Left = 12,
+            .Top = 92,
+            .Width = _workContextGroup.ClientSize.Width - 24,
+            .Height = 36,
+            .Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right
+        }
+
+        Dim btnWorkContextApply As New Button() With {
+            .Text = "Aplicar perfil activo",
+            .Left = 12,
+            .Top = 136,
+            .Width = 140,
+            .Height = 28
+        }
+
+        _workContextGroup.Controls.Add(lblProfile)
+        _workContextGroup.Controls.Add(cmbWorkContext)
+        _workContextGroup.Controls.Add(btnWorkContextNew)
+        _workContextGroup.Controls.Add(btnWorkContextEdit)
+        _workContextGroup.Controls.Add(btnWorkContextDelete)
+        _workContextGroup.Controls.Add(lblRoot)
+        _workContextGroup.Controls.Add(txtWorkContextOutputRoot)
+        _workContextGroup.Controls.Add(hint)
+        _workContextGroup.Controls.Add(btnWorkContextApply)
+        tabConfiguration.Controls.Add(_workContextGroup)
+
+        RefreshWorkContextComboItems()
+
+        AddHandler cmbWorkContext.SelectedIndexChanged, AddressOf HandleWorkContextComboChanged
+        AddHandler btnWorkContextNew.Click, AddressOf HandleWorkContextNewClick
+        AddHandler btnWorkContextEdit.Click, AddressOf HandleWorkContextEditClick
+        AddHandler btnWorkContextDelete.Click, AddressOf HandleWorkContextDeleteClick
+        AddHandler btnWorkContextApply.Click, Sub() ApplyActiveWorkContext("manual_apply")
+    End Sub
+
+    Private Sub RefreshWorkContextComboItems()
+        If cmbWorkContext Is Nothing Then Return
+
+        Dim store = WorkContextPreferences.LoadStore()
+        Dim active = WorkContextPreferences.GetActiveProfile()
+
+        _loadingWorkContextCombo = True
+        Try
+            cmbWorkContext.Items.Clear()
+            For Each profile In store.Profiles
+                cmbWorkContext.Items.Add(New WorkContextComboItem(profile))
+            Next
+
+            Dim selectedIndex As Integer = -1
+            For index As Integer = 0 To cmbWorkContext.Items.Count - 1
+                Dim item = TryCast(cmbWorkContext.Items(index), WorkContextComboItem)
+                If item IsNot Nothing AndAlso String.Equals(item.Profile.Id, active.Id, StringComparison.OrdinalIgnoreCase) Then
+                    selectedIndex = index
+                    Exit For
+                End If
+            Next
+
+            If selectedIndex >= 0 Then
+                cmbWorkContext.SelectedIndex = selectedIndex
+            ElseIf cmbWorkContext.Items.Count > 0 Then
+                cmbWorkContext.SelectedIndex = 0
+            End If
+
+            UpdateWorkContextSummary(active)
+        Finally
+            _loadingWorkContextCombo = False
+        End Try
+    End Sub
+
+    Private Sub UpdateWorkContextSummary(profile As WorkContextProfile)
+        If profile Is Nothing Then Return
+        If txtWorkContextOutputRoot IsNot Nothing Then
+            txtWorkContextOutputRoot.Text = profile.OutputRootFolder
+        End If
+        If lblOutputFolder IsNot Nothing Then
+            lblOutputFolder.Text = "Carpeta de salida [" & profile.Name & "]"
+        End If
+        If lblDimensionOutputFolder IsNot Nothing Then
+            lblDimensionOutputFolder.Text = "Carpeta de salida [" & profile.Name & "]"
+        End If
+    End Sub
+
+    Private Sub HandleWorkContextComboChanged(sender As Object, e As EventArgs)
+        If _loadingWorkContextCombo OrElse cmbWorkContext Is Nothing Then Return
+        Dim item = TryCast(cmbWorkContext.SelectedItem, WorkContextComboItem)
+        If item Is Nothing Then Return
+        WorkContextPreferences.SetActiveProfile(item.Profile.Id)
+        ApplyActiveWorkContext("profile_switch")
+    End Sub
+
+    Private Sub HandleWorkContextNewClick(sender As Object, e As EventArgs)
+        Using editor As New WorkContextEditorForm(Nothing)
+            If editor.ShowDialog(Me) <> DialogResult.OK Then Return
+            Dim profile = editor.BuildProfile()
+            WorkContextPreferences.UpsertProfile(profile)
+            RefreshWorkContextComboItems()
+            ApplyActiveWorkContext("profile_new")
+        End Using
+    End Sub
+
+    Private Sub HandleWorkContextEditClick(sender As Object, e As EventArgs)
+        Dim profile = WorkContextPreferences.GetActiveProfile()
+        Using editor As New WorkContextEditorForm(profile)
+            If editor.ShowDialog(Me) <> DialogResult.OK Then Return
+            Dim updated = editor.BuildProfile()
+            WorkContextPreferences.UpsertProfile(updated)
+            RefreshWorkContextComboItems()
+            ApplyActiveWorkContext("profile_edit")
+        End Using
+    End Sub
+
+    Private Sub HandleWorkContextDeleteClick(sender As Object, e As EventArgs)
+        Dim profile = WorkContextPreferences.GetActiveProfile()
+        Dim confirm = MessageBox.Show(Me,
+                                      "¿Eliminar el perfil """ & profile.Name & """?",
+                                      "Eliminar perfil",
+                                      MessageBoxButtons.YesNo,
+                                      MessageBoxIcon.Warning)
+        If confirm <> DialogResult.Yes Then Return
+        If Not WorkContextPreferences.DeleteProfile(profile.Id) Then
+            MessageBox.Show(Me, "No se puede eliminar el último perfil.", "Perfil de trabajo", MessageBoxButtons.OK, MessageBoxIcon.Information)
+            Return
+        End If
+        RefreshWorkContextComboItems()
+        ApplyActiveWorkContext("profile_delete")
+    End Sub
+
+    Private Sub ApplyActiveWorkContext(context As String)
+        Dim profile = WorkContextPreferences.GetActiveProfile()
+        WorkContextPreferences.ApplyProfileOutputRoot(profile)
+        BeginMasterOutputSession(SanitizeWorkContextLabel(profile.Name), AddressOf AppendLog)
+        _outputFolderSelectedManually = False
+        _assemblyOutputFolderSelectedManually = False
+        _laserOutputFolderSelectedManually = False
+        _dimensionOutputFolderSelectedManually = False
+        ApplyWorkContextFixedCajetinToUi(profile)
+        UpdateWorkContextSummary(profile)
+        RecalculateOutputPaths(forceOutputFolder:=True)
+        AppendLog("[WORKCTX][APPLY] profile=" & profile.Name & " root=" & profile.OutputRootFolder & " context=" & context)
+    End Sub
+
+    Private Shared Function SanitizeWorkContextLabel(name As String) As String
+        Dim text = If(name, "perfil").Trim()
+        If text.Length = 0 Then text = "perfil"
+        Return text
+    End Function
+
+    Private Sub ApplyWorkContextFixedCajetinToUi(Optional profile As WorkContextProfile = Nothing)
+        If txtMetadataCliente Is Nothing Then Return
+        profile = If(profile, WorkContextPreferences.GetActiveProfile())
+        Dim cajetin = If(profile?.Cajetin, New WorkContextCajetinDefaults())
+
+        _loadingMetadataProgrammatically = True
+        Try
+            ApplyWorkContextField(txtMetadataCliente, lblMetadataClienteSource, cajetin.FixCliente, cajetin.Cliente)
+            ApplyWorkContextField(txtMetadataProyecto, lblMetadataProyectoSource, cajetin.FixProyecto, cajetin.Proyecto)
+            ApplyWorkContextField(txtMetadataPedido, lblMetadataPedidoSource, cajetin.FixPedido, cajetin.Pedido)
+            ApplyWorkContextField(txtMetadataAutor, lblMetadataAutorSource, cajetin.FixAutor, cajetin.Autor)
+            EnsureMetadataFieldEditable(txtMetadataTitulo)
+            EnsureMetadataFieldEditable(txtMetadataRevision)
+        Finally
+            _loadingMetadataProgrammatically = False
+        End Try
+
+        RefreshMetadataPreviews()
+    End Sub
+
+    Private Shared Sub ApplyWorkContextField(textBox As TextBox,
+                                             sourceLabel As Label,
+                                             isFixed As Boolean,
+                                             value As String)
+        If textBox Is Nothing Then Return
+        textBox.ReadOnly = isFixed
+        If isFixed Then
+            textBox.Text = If(value, String.Empty).Trim()
+            If sourceLabel IsNot Nothing Then sourceLabel.Text = "perfil cliente (fijo)"
+        End If
+    End Sub
+
+    Private Shared Sub EnsureMetadataFieldEditable(textBox As TextBox)
+        If textBox Is Nothing Then Return
+        textBox.ReadOnly = False
+    End Sub
+
+    Private NotInheritable Class WorkContextComboItem
+        Public ReadOnly Property Profile As WorkContextProfile
+
+        Public Sub New(profile As WorkContextProfile)
+            Me.Profile = profile
+        End Sub
+
+        Public Overrides Function ToString() As String
+            Return If(Profile?.Name, String.Empty)
+        End Function
+    End Class
 End Class

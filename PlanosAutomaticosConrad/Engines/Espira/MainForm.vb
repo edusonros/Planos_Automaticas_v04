@@ -59,7 +59,8 @@ Namespace EspiraConrad_Automatizacion
             Dim headerPanel As New Panel() With {
                 .Dock = DockStyle.Top,
                 .Height = headerHeight,
-                .BackColor = Color.White
+                .BackColor = Color.White,
+                .Tag = "espira-header"
             }
 
             Dim logoBox As New PictureBox() With {
@@ -67,7 +68,8 @@ Namespace EspiraConrad_Automatizacion
                 .Size = New Size(260, 88),
                 .SizeMode = PictureBoxSizeMode.Zoom,
                 .BackColor = Color.White,
-                .Image = UiAssets.TryLoadCompanyLogo()
+                .Image = UiAssets.TryLoadCompanyLogo(),
+                .Tag = "keep-light-preview"
             }
             headerPanel.Controls.Add(logoBox)
 
@@ -84,7 +86,8 @@ Namespace EspiraConrad_Automatizacion
                         "y los dos archivos PAR.",
                 .Font = New Font("Segoe UI", 9.0F, FontStyle.Bold),
                 .ForeColor = Color.FromArgb(0, 96, 150),
-                .TextAlign = ContentAlignment.MiddleLeft
+                .TextAlign = ContentAlignment.MiddleLeft,
+                .Tag = "accent"
             }
             headerPanel.Controls.Add(descriptionLabel)
 

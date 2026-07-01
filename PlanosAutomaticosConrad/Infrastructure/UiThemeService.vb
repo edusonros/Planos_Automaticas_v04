@@ -28,6 +28,12 @@ Public NotInheritable Class UiThemeService
 
     Private Shared Sub ApplyControlTree(root As Control, form As Form)
         For Each child As Control In root.Controls
+            Dim embeddedForm = TryCast(child, Form)
+            If embeddedForm IsNot Nothing AndAlso Not embeddedForm.TopLevel Then
+                Apply(embeddedForm, UiThemePalette.IsDark)
+                Continue For
+            End If
+
             ApplyControl(child, form)
             If child.HasChildren Then
                 ApplyControlTree(child, form)
@@ -134,6 +140,13 @@ Public NotInheritable Class UiThemeService
 
     Private Shared Function ResolvePanelBackColor(control As Control) As Color
         If control Is Nothing Then Return UiThemePalette.FormBackground
+
+        If String.Equals(Convert.ToString(control.Tag), "keep-light-preview", StringComparison.OrdinalIgnoreCase) Then
+            Return UiThemePalette.PreviewBackground
+        End If
+        If String.Equals(Convert.ToString(control.Tag), "espira-header", StringComparison.OrdinalIgnoreCase) Then
+            Return Color.White
+        End If
 
         Dim name = If(control.Name, String.Empty).ToLowerInvariant()
         If name.Contains("separator") Then

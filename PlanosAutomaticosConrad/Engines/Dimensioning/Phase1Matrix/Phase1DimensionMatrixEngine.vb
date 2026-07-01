@@ -18,6 +18,7 @@ Namespace Phase1Dimensioning
   Public Class Phase1DimensionMatrixEngine
     Private ReadOnly _logger As AppLogger
     Private _activeViews As IList(Of SdkDimensionViewInfo)
+    Private _viewContexts As IList(Of Phase1ViewContext)
     Private _principalViewName As String
 
     Public Sub New(logger As AppLogger)
@@ -33,6 +34,19 @@ Namespace Phase1Dimensioning
 
       Try
         _logger.Log("[PHASE1][CHECKPOINT] " & Phase1DevelopmentCheckpoint.Tag & " — " & Phase1DevelopmentCheckpoint.Summary)
+        Phase1DimensionFilterCatalog.LogActiveFilterCatalog(_logger)
+        Phase1DimensionPlacementAudit.Reset()
+        _logger.Log("[PHASE1][TRACK_ENGANCHE] ON — log TrackDistance (m/mm) al crear/aceptar cada cota")
+        If Phase1PlacementPreferences.EnableDimensionPlacementAudit Then
+          _logger.Log("[PHASE1][DIM_AUDIT] ON — log TrackDistance/Range/DisplayLineCount sobre Dimension")
+        End If
+        If Phase1PlacementPreferences.UseExteriorLanePlacement Then
+          _logger.Log("[PHASE1][PLACEMENT] Exterior ON — H=" & If(Phase1PlacementPreferences.PreferHorizontalTop, "TOP", "BOTTOM") &
+                      " V=" & If(Phase1PlacementPreferences.PreferVerticalLeft, "LEFT", "RIGHT") &
+                      " dedupe=" & Phase1PlacementPreferences.RemoveDuplicatesPerView.ToString())
+        Else
+          _logger.Log("[PHASE1][PLACEMENT] Exterior OFF (comportamiento anterior)")
+        End If
 
         Dim sheet As Sheet = draft.ActiveSheet
         If sheet Is Nothing Then
@@ -46,13 +60,14 @@ Namespace Phase1Dimensioning
         docResult.ViewsScanned = views.Count
 
         Dim viewContexts = Phase1DimensionViewPolicy.BuildContexts(views)
+        _viewContexts = viewContexts
         Dim principal = viewContexts.FirstOrDefault(Function(c) c IsNot Nothing AndAlso c.IsPrincipal)
         If principal IsNot Nothing AndAlso principal.View IsNot Nothing Then
           docResult.PrincipalViewName = principal.View.ViewName
           _principalViewName = principal.View.ViewName
           _logger.Log("[PHASE1][PRINCIPAL] view=" & principal.View.ViewName)
         End If
-        Dim flatCtx = viewContexts.FirstOrDefault(Function(c) c IsNot Nothing AndAlso c.IsFlatView AndAlso Not c.IsPrincipal)
+        Dim flatCtx = viewContexts.FirstOrDefault(Function(c) c IsNot Nothing AndAlso c.IsFlatView)
         If flatCtx IsNot Nothing AndAlso flatCtx.View IsNot Nothing Then
           _logger.Log("[PHASE1][FLAT] view=" & flatCtx.View.ViewName & " circles=" & flatCtx.View.Circles.ToString(CultureInfo.InvariantCulture))
         End If
@@ -74,7 +89,7 @@ Namespace Phase1Dimensioning
 
           If view.IsIsometric OrElse Not view.IsDimensionable Then
             docResult.ViewsExcluded += 1
-            docResult.Attempts.Add(New Phase1DimensionAttempt With {
+            Dim skipAttempt As New Phase1DimensionAttempt With {
               .RuleId = Phase1MatrixRuleId.ExcludeIsometric,
               .RuleName = "Excluir isometrica",
               .ViewIndex = view.ViewIndex,
@@ -82,13 +97,14 @@ Namespace Phase1Dimensioning
               .Accepted = False,
               .RejectReason = "VIEW_SKIP",
               .Notes = If(view.IsIsometric, "SkippedIsometric", "NotDimensionable")
-            })
+            }
+            AddFilteredAttempt(docResult, skipAttempt)
             Continue For
           End If
 
           If Phase1DimensionViewPolicy.ShouldSkipEntireView(ctx) Then
             docResult.ViewsExcluded += 1
-            docResult.Attempts.Add(New Phase1DimensionAttempt With {
+            Dim skipAttempt As New Phase1DimensionAttempt With {
               .RuleId = Phase1MatrixRuleId.ExcludeIsometric,
               .RuleName = "Excluir vista auxiliar",
               .ViewIndex = view.ViewIndex,
@@ -96,7 +112,8 @@ Namespace Phase1Dimensioning
               .Accepted = False,
               .RejectReason = "VIEW_SKIP_AUXILIARY",
               .Notes = "inclinedRatio=" & Fmt(ctx.InclinedLineRatio) & " edgeLike=" & ctx.IsEdgeLike.ToString()
-            })
+            }
+            AddFilteredAttempt(docResult, skipAttempt)
             Continue For
           End If
 
@@ -105,25 +122,29 @@ Namespace Phase1Dimensioning
           _logger.Log("[PHASE1][SPAN] view=" & view.ViewName &
                       " principal=" & ctx.IsPrincipal.ToString() &
                       " flat=" & ctx.IsFlatView.ToString() &
+                      " role=" & Phase1ViewPlacementProfile.ResolveRole(ctx, orderedContexts).ToString() &
                       " horizontalSpan=" & Fmt(horizontalSpan) &
                       " verticalSpan=" & Fmt(verticalSpan))
 
-          If Phase1DimensionViewPolicy.ShouldCreateTotals(ctx) Then
+          If Phase1DimensionViewPolicy.ShouldCreateTotals(ctx, orderedContexts) Then
             CreateExteriorTotals(docResult, dims, view, ctx, protectedZones, laneStacks, horizontalSpan, verticalSpan, duplicateRegistry, acceptedDimensions)
           Else
+            Dim edgeSkip = Phase1DimensionViewPolicy.ShouldSkipAsEdgeProjection(ctx, orderedContexts)
             RegisterSkippedPolicy(docResult, view, Phase1MatrixRuleId.TotalHorizontalSpanX,
-                                "Total horizontal span X", "VIEW_SKIP_AUXILIARY_TOTAL",
-                                "Totales omitidos en vista auxiliar/no dimensionable")
+                                "Total horizontal span X",
+                                If(edgeSkip, "VIEW_SKIP_EDGE_PROJECTION", "VIEW_SKIP_AUXILIARY_TOTAL"),
+                                If(edgeSkip, "Vista canto omitida; cotas en desarrollo plano", "Totales omitidos en vista auxiliar/no dimensionable"))
             RegisterSkippedPolicy(docResult, view, Phase1MatrixRuleId.TotalVerticalSpanY,
-                                "Total vertical span Y", "VIEW_SKIP_AUXILIARY_TOTAL",
-                                "Totales omitidos en vista auxiliar/no dimensionable")
+                                "Total vertical span Y",
+                                If(edgeSkip, "VIEW_SKIP_EDGE_PROJECTION", "VIEW_SKIP_AUXILIARY_TOTAL"),
+                                If(edgeSkip, "Vista canto omitida; cotas en desarrollo plano", "Totales omitidos en vista auxiliar/no dimensionable"))
           End If
 
-          If Phase1DimensionViewPolicy.ShouldCreateHoleChains(ctx) Then
+          If Phase1DimensionViewPolicy.ShouldCreateHoleChains(ctx, orderedContexts) Then
             CreateHoleChains(docResult, dims, view, ctx, protectedZones, laneStacks, duplicateRegistry, acceptedDimensions)
           End If
 
-          If Phase1DimensionViewPolicy.ShouldCreateDiameters(ctx) Then
+          If Phase1DimensionViewPolicy.ShouldCreateDiameters(ctx, orderedContexts) Then
             CreateDiameters(docResult, dims, view, ctx, protectedZones, laneStacks, duplicateRegistry, acceptedDimensions)
           Else
             RegisterSkippedPolicy(docResult, view, Phase1MatrixRuleId.CircularDiameter,
@@ -131,17 +152,24 @@ Namespace Phase1Dimensioning
                                     "Diametros solo en vista principal o flat")
           End If
 
-          If Phase1DimensionViewPolicy.ShouldCreatePartials(ctx) Then
+          If Phase1DimensionViewPolicy.ShouldCreatePartials(ctx, orderedContexts) Then
             CreatePartialLengths(docResult, dims, view, ctx, protectedZones, laneStacks, duplicateRegistry, acceptedDimensions)
           End If
 
-          If Phase1DimensionViewPolicy.ShouldCreateRadii(ctx) Then
+          If Phase1DimensionViewPolicy.ShouldCreateRadii(ctx, orderedContexts) Then
             CreateRadii(docResult, dims, view, ctx, protectedZones, laneStacks, duplicateRegistry, acceptedDimensions)
           End If
         Next
 
+        If Phase1PlacementPreferences.UseExteriorLanePlacement OrElse Phase1PlacementPreferences.RemoveDuplicatesPerView Then
+          Phase1ExteriorPlacementService.AdjustAcceptedDimensions(acceptedDimensions, _activeViews, _logger)
+          Phase1ExteriorPlacementService.RemoveDuplicateDimensionsPerView(acceptedDimensions, _activeViews, _logger)
+        End If
+
         docResult.DimensionsColoredBlue = Phase1DimensionAcceptanceGate.ApplyBlueColorBatch(acceptedDimensions, _logger)
-        Phase1ViewCorridorService.AdjustViewsForAcceptedDimensions(_activeViews, acceptedDimensions, _principalViewName, _logger)
+        If Phase1PlacementPreferences.EnableViewCorridorAdjustment Then
+          Phase1ViewCorridorService.AdjustViewsForAcceptedDimensions(_activeViews, acceptedDimensions, _principalViewName, _logger)
+        End If
         ' Tras acotar: PART LIST + cajetin (L/H/D desde cotas totales, espesor PSM). No alterar flujo de cotas anterior.
         DrawingMetadataService.TryRefreshPartListFromDraftDocument(draft, dftPath, _logger)
         _logger.Log("[PHASE1][METADATA] " & Phase1DevelopmentCheckpoint.Summary)
@@ -156,6 +184,9 @@ Namespace Phase1Dimensioning
                                         docResult.Attempts.Where(Function(a) Not a.Created AndAlso
                                                                            Not String.IsNullOrWhiteSpace(a.RejectReason) AndAlso
                                                                            a.RejectReason.StartsWith("VIEW_SKIP_", StringComparison.OrdinalIgnoreCase)).Count()
+        Phase1DimensionFilterCatalog.LogRejectionSummary(_logger, docResult.Attempts)
+        docResult.DimensionAuditReportPath = Phase1DimensionPlacementAudit.WriteReport(
+            dftPath, acceptedDimensions.Cast(Of Object)().ToList(), _activeViews, _logger)
       Catch ex As Exception
         docResult.ComErrors += 1
         docResult.Messages.Add(ex.Message)
@@ -171,7 +202,7 @@ Namespace Phase1Dimensioning
                                       ruleName As String,
                                       rejectReason As String,
                                       notes As String)
-      docResult.Attempts.Add(New Phase1DimensionAttempt With {
+      AddFilteredAttempt(docResult, New Phase1DimensionAttempt With {
         .RuleId = ruleId,
         .RuleName = ruleName,
         .ViewIndex = view.ViewIndex,
@@ -180,6 +211,12 @@ Namespace Phase1Dimensioning
         .RejectReason = rejectReason,
         .Notes = notes
       })
+    End Sub
+
+    Private Sub AddFilteredAttempt(docResult As Phase1DimensionDocumentResult, attempt As Phase1DimensionAttempt)
+      If attempt Is Nothing Then Return
+      Phase1DimensionFilterCatalog.LogSkippedByFilter(_logger, attempt)
+      docResult.Attempts.Add(attempt)
     End Sub
 
     Private Sub CreateDiameters(docResult As Phase1DimensionDocumentResult,
@@ -222,7 +259,7 @@ Namespace Phase1Dimensioning
           attempt.RuleName = "No repetir dimension funcional"
           attempt.RejectReason = "SKIP_DUPLICATE"
           attempt.Notes = "Diametro equivalente ya aceptado"
-          docResult.Attempts.Add(attempt)
+          AddFilteredAttempt(docResult, attempt)
           Continue For
         End If
 
@@ -234,13 +271,20 @@ Namespace Phase1Dimensioning
           Dim anchorY = If(transform.TransformStatus = "Ok", transform.SheetY, circle.CenterY)
           If Not DimensionPlacementService.TryCreateDiameter(dims, circle.Obj, anchorX, anchorY, _logger, "PHASE1_DIA_" & view.ViewName, created, methodUsed) Then
             attempt.RejectReason = "CREATE_FAIL"
-            docResult.Attempts.Add(attempt)
+            AddFilteredAttempt(docResult, attempt)
             Continue For
+          End If
+
+          If holeCount > 1 Then
+            Phase1DimensionDisplayHelper.TryApplyQuantityPrefix(created, holeCount, _logger, view.ViewName)
           End If
 
           ApplyLanePlacement(created, view, laneStacks)
           Dim dimObj = TryCast(created, Dimension)
           If dimObj IsNot Nothing AndAlso FinalizeDimension(dimObj, view, attempt, protectedZones, acceptedDimensions) Then
+            If holeCount > 1 Then
+              Phase1DimensionDisplayHelper.TryApplyQuantityPrefix(dimObj, holeCount, _logger, view.ViewName)
+            End If
             duplicateRegistry.RegisterAccepted(Phase1MatrixRuleId.CircularDiameter, view.ViewName, attempt.CreatedValue)
           End If
           docResult.Attempts.Add(attempt)
@@ -248,7 +292,7 @@ Namespace Phase1Dimensioning
           attempt.RejectReason = "COM_ERROR"
           attempt.Notes = ex.Message
           docResult.ComErrors += 1
-          docResult.Attempts.Add(attempt)
+          AddFilteredAttempt(docResult, attempt)
         End Try
       Next
     End Sub
@@ -265,7 +309,22 @@ Namespace Phase1Dimensioning
 
       For Each arc In view.Geometry.Arcs
         Dim expectedModel = ResolveExpectedModelRadius(arc, view)
-        If Double.IsNaN(expectedModel) OrElse expectedModel > 0.02R Then Continue For
+        If Double.IsNaN(expectedModel) OrElse expectedModel > 0.02R Then
+          If Not Double.IsNaN(expectedModel) AndAlso expectedModel > 0.02R Then
+            AddFilteredAttempt(docResult, New Phase1DimensionAttempt With {
+              .RuleId = Phase1MatrixRuleId.BasicRadius,
+              .RuleName = "Radio basico arco",
+              .ViewIndex = view.ViewIndex,
+              .ViewName = view.ViewName,
+              .MethodName = "AddRadius",
+              .ExpectedModelValue = expectedModel,
+              .Accepted = False,
+              .RejectReason = "SKIP_RADIUS_TOO_LARGE",
+              .Notes = "radioModelo=" & Fmt(expectedModel) & " max=0.02"
+            })
+          End If
+          Continue For
+        End If
 
         Dim attempt As New Phase1DimensionAttempt With {
           .RuleId = Phase1MatrixRuleId.BasicRadius,
@@ -282,7 +341,7 @@ Namespace Phase1Dimensioning
           attempt.RuleName = "No repetir dimension funcional"
           attempt.RejectReason = "SKIP_DUPLICATE"
           attempt.Notes = "Radio equivalente ya aceptado en vista"
-          docResult.Attempts.Add(attempt)
+          AddFilteredAttempt(docResult, attempt)
           Continue For
         End If
 
@@ -294,7 +353,7 @@ Namespace Phase1Dimensioning
           Dim anchorY = If(transform.TransformStatus = "Ok", transform.SheetY, arc.CenterY)
           If Not DimensionPlacementService.TryCreateRadius(dims, arc.Obj, anchorX, anchorY, _logger, "PHASE1_R_" & view.ViewName, created, methodUsed) Then
             attempt.RejectReason = "CREATE_FAIL"
-            docResult.Attempts.Add(attempt)
+            AddFilteredAttempt(docResult, attempt)
             Continue For
           End If
 
@@ -309,7 +368,7 @@ Namespace Phase1Dimensioning
           attempt.RejectReason = "COM_ERROR"
           attempt.Notes = ex.Message
           docResult.ComErrors += 1
-          docResult.Attempts.Add(attempt)
+          AddFilteredAttempt(docResult, attempt)
         End Try
       Next
     End Sub
@@ -328,10 +387,14 @@ Namespace Phase1Dimensioning
       CreateChainSegments(docResult, dims, view, vertical, Phase1MatrixRuleId.HoleChainVertical, "Cadena reparato vertical", protectedZones, laneStacks, duplicateRegistry, acceptedDimensions, ctx)
 
       If ctx IsNot Nothing AndAlso Phase1DimensionViewPolicy.ShouldDimensionLikePrincipal(ctx) Then
-        Dim horizontalBottom = Phase1HolePatternService.BuildHorizontalChain(view, preferTop:=False)
-        Dim verticalRight = Phase1HolePatternService.BuildVerticalChain(view, preferRightColumn:=True)
-        CreateChainSegments(docResult, dims, view, horizontalBottom, Phase1MatrixRuleId.HoleChainHorizontal, "Cadena reparato horizontal inferior", protectedZones, laneStacks, duplicateRegistry, acceptedDimensions, ctx)
-        CreateChainSegments(docResult, dims, view, verticalRight, Phase1MatrixRuleId.HoleChainVertical, "Cadena reparato vertical derecha", protectedZones, laneStacks, duplicateRegistry, acceptedDimensions, ctx)
+        If Phase1PlacementPreferences.CreateBottomHoleChains Then
+          Dim horizontalBottom = Phase1HolePatternService.BuildHorizontalChain(view, preferTop:=False)
+          CreateChainSegments(docResult, dims, view, horizontalBottom, Phase1MatrixRuleId.HoleChainHorizontal, "Cadena reparato horizontal inferior", protectedZones, laneStacks, duplicateRegistry, acceptedDimensions, ctx)
+        End If
+        If Phase1PlacementPreferences.CreateRightHoleChains Then
+          Dim verticalRight = Phase1HolePatternService.BuildVerticalChain(view, preferRightColumn:=True)
+          CreateChainSegments(docResult, dims, view, verticalRight, Phase1MatrixRuleId.HoleChainVertical, "Cadena reparato vertical derecha", protectedZones, laneStacks, duplicateRegistry, acceptedDimensions, ctx)
+        End If
       End If
     End Sub
 
@@ -364,7 +427,7 @@ Namespace Phase1Dimensioning
           attempt.RuleName = "No repetir dimension funcional"
           attempt.RejectReason = "SKIP_DUPLICATE"
           attempt.Notes = segment.Label & " duplicado"
-          docResult.Attempts.Add(attempt)
+          AddFilteredAttempt(docResult, attempt)
           Continue For
         End If
 
@@ -377,11 +440,11 @@ Namespace Phase1Dimensioning
               dims, obj1, obj2, segment.SheetX1, segment.SheetY1, segment.SheetX2, segment.SheetY2,
               _logger, "PHASE1_" & segment.Label & "_" & view.ViewName, segment.PreferKeyPoints, created, methodUsed) Then
             attempt.RejectReason = "CREATE_FAIL"
-            docResult.Attempts.Add(attempt)
+            AddFilteredAttempt(docResult, attempt)
             Continue For
           End If
 
-          ApplyLanePlacement(created, view, laneStacks, view.ViewName & "_" & segment.Axis & "_CHAIN")
+          ApplyLanePlacement(created, view, laneStacks, view.ViewName & "_" & segment.Axis & "_CHAIN", ruleId, segment.Label, attempt)
           attempt.MethodName = methodUsed
           Dim dimObj = TryCast(created, Dimension)
           If dimObj IsNot Nothing AndAlso FinalizeDimension(dimObj, view, attempt, protectedZones, acceptedDimensions) Then
@@ -392,7 +455,7 @@ Namespace Phase1Dimensioning
           attempt.RejectReason = "COM_ERROR"
           attempt.Notes = ex.Message
           docResult.ComErrors += 1
-          docResult.Attempts.Add(attempt)
+          AddFilteredAttempt(docResult, attempt)
         End Try
       Next
     End Sub
@@ -424,7 +487,7 @@ Namespace Phase1Dimensioning
           attempt.RuleName = "No repetir dimension funcional"
           attempt.RejectReason = "SKIP_DUPLICATE"
           attempt.Notes = "Parcial equivalente ya aceptado"
-          docResult.Attempts.Add(attempt)
+          AddFilteredAttempt(docResult, attempt)
           Continue For
         End If
 
@@ -432,7 +495,7 @@ Namespace Phase1Dimensioning
           Dim dimObj = TryCreateLength(dims, line)
           If dimObj Is Nothing Then
             attempt.RejectReason = "CREATE_FAIL"
-            docResult.Attempts.Add(attempt)
+            AddFilteredAttempt(docResult, attempt)
             Continue For
           End If
 
@@ -445,7 +508,7 @@ Namespace Phase1Dimensioning
           attempt.RejectReason = "COM_ERROR"
           attempt.Notes = ex.Message
           docResult.ComErrors += 1
-          docResult.Attempts.Add(attempt)
+          AddFilteredAttempt(docResult, attempt)
         End Try
       Next
     End Sub
@@ -460,9 +523,13 @@ Namespace Phase1Dimensioning
                                      verticalSpan As Double,
                                      duplicateRegistry As Phase1DimensionDuplicateRegistry,
                                      acceptedDimensions As IList(Of Dimension))
+      Dim role = Phase1ViewPlacementProfile.ResolveRole(ctx, _viewContexts)
+      Dim refHorizontal = Phase1ViewPlacementProfile.ResolveReferenceHorizontalSpan(ctx, _viewContexts, role)
+      Dim refVertical = Phase1ViewPlacementProfile.ResolveReferenceVerticalSpan(ctx, _viewContexts, role)
+
       Dim rectangles = SdkIntersectionTestPlanner.BuildRectangles(view.Geometry, _logger)
       If rectangles Is Nothing OrElse rectangles.Count = 0 Then
-        docResult.Attempts.Add(New Phase1DimensionAttempt With {
+        AddFilteredAttempt(docResult, New Phase1DimensionAttempt With {
           .RuleId = Phase1MatrixRuleId.SafeIntersections,
           .RuleName = "Intersecciones seguras",
           .ViewIndex = view.ViewIndex,
@@ -473,10 +540,86 @@ Namespace Phase1Dimensioning
         Return
       End If
 
-      Dim rect = rectangles.OrderByDescending(Function(r) If(r.IsExteriorLike, 1, 0)).ThenByDescending(Function(r) r.Area).First()
-      CreateHorizontalTotal(docResult, dims, view, rect, protectedZones, laneStacks, horizontalSpan, duplicateRegistry, acceptedDimensions)
-      CreateVerticalTotal(docResult, dims, view, rect, protectedZones, laneStacks, horizontalSpan, verticalSpan, duplicateRegistry, acceptedDimensions)
+      If Phase1ViewPlacementProfile.ShouldCreateHorizontalTotal(role) Then
+        Dim rectH = SelectRectangleForAxis(rectangles, view, refHorizontal, refVertical, isHorizontal:=True)
+        CreateHorizontalTotal(docResult, dims, view, rectH, protectedZones, laneStacks, refHorizontal, duplicateRegistry, acceptedDimensions)
+      End If
+
+      If Phase1ViewPlacementProfile.ShouldCreateVerticalTotal(role) Then
+        Dim rectV = SelectRectangleForAxis(rectangles, view, refHorizontal, refVertical, isHorizontal:=False)
+        CreateVerticalTotal(docResult, dims, view, rectV, protectedZones, laneStacks, refHorizontal, refVertical, duplicateRegistry, acceptedDimensions)
+      End If
+
+      If Phase1ViewPlacementProfile.ShouldCreateSheetThickness(role) Then
+        CreateSheetThickness(docResult, dims, view, ctx, protectedZones, laneStacks, duplicateRegistry, acceptedDimensions)
+      End If
     End Sub
+
+    Private Sub CreateSheetThickness(docResult As Phase1DimensionDocumentResult,
+                                     dims As Dimensions,
+                                     view As SdkDimensionViewInfo,
+                                     ctx As Phase1ViewContext,
+                                     protectedZones As IList(Of DimensionPlacementService.RectangleZoneInfo),
+                                     laneStacks As Dictionary(Of String, Integer),
+                                     duplicateRegistry As Phase1DimensionDuplicateRegistry,
+                                     acceptedDimensions As IList(Of Dimension))
+      Dim role = Phase1ViewPlacementProfile.ResolveRole(ctx, _viewContexts)
+      Dim segment = Phase1SheetThicknessService.TryBuildThicknessSegment(view, role)
+      If segment Is Nothing Then Return
+
+      CreateChainSegments(docResult, dims, view,
+                          New List(Of Phase1ChainSegment) From {segment},
+                          Phase1MatrixRuleId.SheetThickness,
+                          "Espesor chapa (lineas paralelas)",
+                          protectedZones, laneStacks, duplicateRegistry, acceptedDimensions, ctx)
+    End Sub
+
+    Private Shared Function SelectRectangleForAxis(rectangles As IList(Of SdkRectangleCandidate),
+                                                   view As SdkDimensionViewInfo,
+                                                   horizontalSpan As Double,
+                                                   verticalSpan As Double,
+                                                   isHorizontal As Boolean) As SdkRectangleCandidate
+      If rectangles Is Nothing OrElse rectangles.Count = 0 Then Return Nothing
+      Dim scale = If(view Is Nothing OrElse view.ScaleFactor <= 0.0R, 1.0R, view.ScaleFactor)
+      Dim targetSpan = If(isHorizontal, horizontalSpan, verticalSpan)
+      Dim axisSpan = Function(r As SdkRectangleCandidate) As Double
+                       If r Is Nothing Then Return 0.0R
+                       Return If(isHorizontal, r.Width, r.Height) / scale
+                     End Function
+
+      Dim exteriorCandidates = rectangles.Where(
+          Function(r) Double.IsNaN(targetSpan) OrElse axisSpan(r) >= targetSpan * 0.985R).ToList()
+      If exteriorCandidates.Count = 0 Then exteriorCandidates = rectangles.ToList()
+
+      Return exteriorCandidates.
+        OrderBy(Function(r) AxisSpanMismatchMeters(r, scale, horizontalSpan, verticalSpan, isHorizontal)).
+        ThenByDescending(Function(r) If(r.IsExteriorLike, 1, 0)).
+        ThenByDescending(Function(r) axisSpan(r)).
+        ThenByDescending(Function(r) r.Area).
+        First()
+    End Function
+
+    Private Shared Function AxisSpanMismatchMeters(rect As SdkRectangleCandidate,
+                                                   scale As Double,
+                                                   horizontalSpan As Double,
+                                                   verticalSpan As Double,
+                                                   isHorizontal As Boolean) As Double
+      If rect Is Nothing Then Return Double.MaxValue
+      If isHorizontal Then
+        If Double.IsNaN(horizontalSpan) Then Return 0.0R
+        Return Math.Abs((rect.Width / scale) - horizontalSpan)
+      End If
+      If Double.IsNaN(verticalSpan) Then Return 0.0R
+      Return Math.Abs((rect.Height / scale) - verticalSpan)
+    End Function
+
+    Private Shared Function ResolveExteriorSpanExpected(bboxSpan As Double, anchorSpan As Double) As Double
+      If Double.IsNaN(bboxSpan) Then Return anchorSpan
+      If Double.IsNaN(anchorSpan) Then Return bboxSpan
+      If anchorSpan < bboxSpan - 0.003R Then Return bboxSpan
+      If Phase1DimensionValueHelper.ValuesCloseModel(anchorSpan, bboxSpan) Then Return anchorSpan
+      Return bboxSpan
+    End Function
 
     Private Sub CreateHorizontalTotal(docResult As Phase1DimensionDocumentResult,
                                       dims As Dimensions,
@@ -502,12 +645,23 @@ Namespace Phase1Dimensioning
       Dim ptRight = SdkDrawingViewCoordinateTransform.TryBuildCornerPoint(view.ViewObject, rect.BottomRight, view)
       If Not IsTransformUsable(ptLeft) OrElse Not IsTransformUsable(ptRight) Then
         attempt.RejectReason = "TRANSFORM_FAIL"
-        docResult.Attempts.Add(attempt)
+        AddFilteredAttempt(docResult, attempt)
         Return
       End If
 
       Dim anchorSpan = Phase1DimensionValueHelper.ComputeModelAnchorDistance(ptLeft, ptRight)
-      attempt.ExpectedModelValue = If(Double.IsNaN(anchorSpan), horizontalSpan, anchorSpan)
+      attempt.ExpectedModelValue = ResolveExteriorSpanExpected(horizontalSpan, anchorSpan)
+
+      Dim extBottomLine As DrawingViewLineInfo = Nothing
+      Dim extLeftLine As DrawingViewLineInfo = Nothing
+      Dim extRightLine As DrawingViewLineInfo = Nothing
+      Dim useExteriorAnchors = Phase1ExteriorTotalAnchorHelper.NeedsExteriorHorizontalAnchors(view, ptLeft, ptRight, horizontalSpan)
+      If useExteriorAnchors AndAlso
+         Phase1ExteriorTotalAnchorHelper.TryBuildHorizontalExteriorAnchors(view, ptLeft, ptRight, extBottomLine, extLeftLine, extRightLine) Then
+        attempt.Notes = If(attempt.Notes, "") & " anchors=exterior_bbox"
+      Else
+        useExteriorAnchors = False
+      End If
 
       If duplicateRegistry.ShouldSkipViewDuplicate(Phase1MatrixRuleId.TotalHorizontalSpanX, view.ViewName, attempt.ExpectedModelValue) OrElse
          duplicateRegistry.ShouldSkipDocumentDuplicate(Phase1MatrixRuleId.TotalHorizontalSpanX, attempt.ExpectedModelValue) Then
@@ -515,25 +669,31 @@ Namespace Phase1Dimensioning
         attempt.RuleName = "No repetir dimension funcional"
         attempt.RejectReason = "SKIP_DUPLICATE"
         attempt.Notes = "Total horizontal equivalente ya aceptado"
-        docResult.Attempts.Add(attempt)
+        AddFilteredAttempt(docResult, attempt)
         Return
       End If
 
       If Math.Abs(ptLeft.RawY - ptRight.RawY) > Math.Max(Math.Abs(horizontalSpan) * 0.05R, 0.002R) Then
         attempt.RejectReason = "AXIS_ANCHOR_INVALID_H"
         attempt.Notes = "Anclajes H sin misma Y"
-        docResult.Attempts.Add(attempt)
+        AddFilteredAttempt(docResult, attempt)
         Return
       End If
 
       Try
-        Dim dimObj = TryCreateIntersectionDimension(dims, rect, ptLeft, ptRight)
+        Dim dimObj As Dimension = Nothing
+        If useExteriorAnchors AndAlso extBottomLine IsNot Nothing AndAlso extLeftLine IsNot Nothing AndAlso extRightLine IsNot Nothing Then
+          dimObj = TryCreateHorizontalIntersectionDimension(dims, extBottomLine, extLeftLine, extRightLine, ptLeft, ptRight)
+        End If
+        If dimObj Is Nothing Then
+          dimObj = TryCreateIntersectionDimension(dims, rect, ptLeft, ptRight)
+        End If
         If dimObj Is Nothing Then
           attempt.RejectReason = "CREATE_FAIL"
-          docResult.Attempts.Add(attempt)
+          AddFilteredAttempt(docResult, attempt)
           Return
         End If
-        ApplyTotalLanePlacement(dimObj, view, laneStacks, view.ViewName & "_H_TOTAL", isHorizontal:=True)
+        ApplyTotalLanePlacement(dimObj, view, laneStacks, view.ViewName & "_H_TOTAL", isHorizontal:=True, attempt, Phase1MatrixRuleId.TotalHorizontalSpanX)
         If FinalizeDimension(dimObj, view, attempt, protectedZones, acceptedDimensions) Then
           duplicateRegistry.RegisterAccepted(Phase1MatrixRuleId.TotalHorizontalSpanX, view.ViewName, attempt.CreatedValue)
         End If
@@ -542,7 +702,7 @@ Namespace Phase1Dimensioning
         attempt.RejectReason = "COM_ERROR"
         attempt.Notes = ex.Message
         docResult.ComErrors += 1
-        docResult.Attempts.Add(attempt)
+        AddFilteredAttempt(docResult, attempt)
       End Try
     End Sub
 
@@ -571,12 +731,23 @@ Namespace Phase1Dimensioning
       Dim ptTop = SdkDrawingViewCoordinateTransform.TryBuildCornerPoint(view.ViewObject, rect.TopLeft, view)
       If Not IsTransformUsable(ptBottom) OrElse Not IsTransformUsable(ptTop) Then
         attempt.RejectReason = "TRANSFORM_FAIL"
-        docResult.Attempts.Add(attempt)
+        AddFilteredAttempt(docResult, attempt)
         Return
       End If
 
       Dim anchorSpan = Phase1DimensionValueHelper.ComputeModelAnchorDistance(ptBottom, ptTop)
-      attempt.ExpectedModelValue = If(Double.IsNaN(anchorSpan), verticalSpan, anchorSpan)
+      attempt.ExpectedModelValue = ResolveExteriorSpanExpected(verticalSpan, anchorSpan)
+
+      Dim extBottomLine As DrawingViewLineInfo = Nothing
+      Dim extTopLine As DrawingViewLineInfo = Nothing
+      Dim extLeftLine As DrawingViewLineInfo = Nothing
+      Dim useExteriorAnchors = Phase1ExteriorTotalAnchorHelper.NeedsExteriorVerticalAnchors(view, ptBottom, ptTop, verticalSpan)
+      If useExteriorAnchors AndAlso
+         Phase1ExteriorTotalAnchorHelper.TryBuildVerticalExteriorAnchors(view, ptBottom, ptTop, extBottomLine, extTopLine, extLeftLine) Then
+        attempt.Notes = If(attempt.Notes, "") & " anchors=exterior_bbox"
+      Else
+        useExteriorAnchors = False
+      End If
 
       If duplicateRegistry.ShouldSkipViewDuplicate(Phase1MatrixRuleId.TotalVerticalSpanY, view.ViewName, attempt.ExpectedModelValue) OrElse
          duplicateRegistry.ShouldSkipDocumentDuplicate(Phase1MatrixRuleId.TotalVerticalSpanY, attempt.ExpectedModelValue) Then
@@ -584,25 +755,31 @@ Namespace Phase1Dimensioning
         attempt.RuleName = "No repetir dimension funcional"
         attempt.RejectReason = "SKIP_DUPLICATE"
         attempt.Notes = "Total vertical equivalente ya aceptado"
-        docResult.Attempts.Add(attempt)
+        AddFilteredAttempt(docResult, attempt)
         Return
       End If
 
       If Math.Abs(ptBottom.RawX - ptTop.RawX) > Math.Max(Math.Abs(verticalSpan) * 0.05R, 0.002R) Then
         attempt.RejectReason = "AXIS_ANCHOR_INVALID_V"
         attempt.Notes = "Anclajes V sin misma X"
-        docResult.Attempts.Add(attempt)
+        AddFilteredAttempt(docResult, attempt)
         Return
       End If
 
       Try
-        Dim dimObj = TryCreateVerticalIntersectionDimension(dims, rect, ptBottom, ptTop)
+        Dim dimObj As Dimension = Nothing
+        If useExteriorAnchors AndAlso extBottomLine IsNot Nothing AndAlso extTopLine IsNot Nothing AndAlso extLeftLine IsNot Nothing Then
+          dimObj = TryCreateVerticalIntersectionDimension(dims, extBottomLine, extTopLine, extLeftLine, ptBottom, ptTop)
+        End If
+        If dimObj Is Nothing Then
+          dimObj = TryCreateVerticalIntersectionDimension(dims, rect, ptBottom, ptTop)
+        End If
         If dimObj Is Nothing Then
           attempt.RejectReason = "CREATE_FAIL"
-          docResult.Attempts.Add(attempt)
+          AddFilteredAttempt(docResult, attempt)
           Return
         End If
-        ApplyTotalLanePlacement(dimObj, view, laneStacks, view.ViewName & "_V_TOTAL", isHorizontal:=False)
+        ApplyTotalLanePlacement(dimObj, view, laneStacks, view.ViewName & "_V_TOTAL", isHorizontal:=False, attempt, Phase1MatrixRuleId.TotalVerticalSpanY)
         If FinalizeDimension(dimObj, view, attempt, protectedZones, acceptedDimensions) Then
           duplicateRegistry.RegisterAccepted(Phase1MatrixRuleId.TotalVerticalSpanY, view.ViewName, attempt.CreatedValue)
         End If
@@ -611,15 +788,22 @@ Namespace Phase1Dimensioning
         attempt.RejectReason = "COM_ERROR"
         attempt.Notes = ex.Message
         docResult.ComErrors += 1
-        docResult.Attempts.Add(attempt)
+        AddFilteredAttempt(docResult, attempt)
       End Try
     End Sub
+
+    Private Function ResolvePlacementRole(view As SdkDimensionViewInfo) As Phase1ViewPlacementRole
+      Dim ctx = Phase1DimensionViewPolicy.TryGetContext(_viewContexts, view)
+      Return Phase1ViewPlacementProfile.ResolveRole(ctx, _viewContexts)
+    End Function
 
     Private Sub ApplyTotalLanePlacement(dimObj As Object,
                                         view As SdkDimensionViewInfo,
                                         laneStacks As Dictionary(Of String, Integer),
                                         laneKey As String,
-                                        isHorizontal As Boolean)
+                                        isHorizontal As Boolean,
+                                        attempt As Phase1DimensionAttempt,
+                                        ruleId As Phase1MatrixRuleId)
       If dimObj Is Nothing OrElse view Is Nothing Then Return
       Dim key = If(String.IsNullOrWhiteSpace(laneKey), view.ViewName, laneKey)
       Dim lane As Integer = 0
@@ -628,10 +812,15 @@ Namespace Phase1Dimensioning
 
       Dim trial As New SdkDimensionTrialRecord With {.StackLaneIndex = lane, .ProximityCoordMode = "Sheet"}
       SdkDimensionPostPlacementHelper.ApplyPostCreatePipeline(dimObj, view, trial, _logger)
-      If isHorizontal Then
-        Phase1TotalPlacementHelper.EnsureHorizontalTotalOutsidePiece(dimObj, view, lane, _logger)
+
+      If Phase1PlacementPreferences.UseExteriorLanePlacement Then
+        If isHorizontal Then
+          Phase1TotalPlacementHelper.EnsureHorizontalTotalOutsidePiece(dimObj, view, lane, _logger)
+        Else
+          Phase1TotalPlacementHelper.EnsureVerticalTotalOutsidePiece(dimObj, view, lane, _logger)
+        End If
       Else
-        Phase1TotalPlacementHelper.EnsureVerticalTotalOutsidePiece(dimObj, view, lane, _logger)
+        Phase1PreferredTrackPlacement.ApplyForRule(dimObj, view, ruleId, lane, Nothing, attempt, _logger, ResolvePlacementRole(view))
       End If
     End Sub
 
@@ -641,7 +830,7 @@ Namespace Phase1Dimensioning
                                        protectedZones As IList(Of DimensionPlacementService.RectangleZoneInfo),
                                        acceptedDimensions As IList(Of Dimension)) As Boolean
       Return Phase1DimensionAcceptanceGate.EvaluateAndFinalize(
-          dimObj, view, attempt, protectedZones, _logger, acceptedDimensions, _activeViews, _principalViewName)
+          dimObj, view, attempt, protectedZones, _logger, acceptedDimensions, _activeViews, _principalViewName, _viewContexts)
     End Function
 
     Private Shared Function TryCreateIntersectionDimension(dims As Dimensions,
@@ -653,6 +842,32 @@ Namespace Phase1Dimensioning
         ResolveSdkObject(rect.LeftLine), ptLeft.SheetX, ptLeft.SheetY, 0.0R,
         ResolveSdkObject(rect.BottomLine), ptRight.SheetX, ptRight.SheetY, 0.0R,
         ResolveSdkObject(rect.RightLine), ptRight.SheetX, ptRight.SheetY, 0.0R), Dimension)
+    End Function
+
+    Private Shared Function TryCreateHorizontalIntersectionDimension(dims As Dimensions,
+                                                                   bottomLine As DrawingViewLineInfo,
+                                                                   leftLine As DrawingViewLineInfo,
+                                                                   rightLine As DrawingViewLineInfo,
+                                                                   ptLeft As SdkSheetPointTransformResult,
+                                                                   ptRight As SdkSheetPointTransformResult) As Dimension
+      Return TryCast(InvokeDimensionsMethod(dims, "AddDistanceIntersectionToIntersection",
+        ResolveSdkObject(bottomLine), ptLeft.SheetX, ptLeft.SheetY, 0.0R,
+        ResolveSdkObject(leftLine), ptLeft.SheetX, ptLeft.SheetY, 0.0R,
+        ResolveSdkObject(bottomLine), ptRight.SheetX, ptRight.SheetY, 0.0R,
+        ResolveSdkObject(rightLine), ptRight.SheetX, ptRight.SheetY, 0.0R), Dimension)
+    End Function
+
+    Private Shared Function TryCreateVerticalIntersectionDimension(dims As Dimensions,
+                                                                   bottomLine As DrawingViewLineInfo,
+                                                                   topLine As DrawingViewLineInfo,
+                                                                   leftLine As DrawingViewLineInfo,
+                                                                   ptBottom As SdkSheetPointTransformResult,
+                                                                   ptTop As SdkSheetPointTransformResult) As Dimension
+      Return TryCast(InvokeDimensionsMethod(dims, "AddDistanceIntersectionToIntersection",
+        ResolveSdkObject(bottomLine), ptBottom.SheetX, ptBottom.SheetY, 0.0R,
+        ResolveSdkObject(leftLine), ptBottom.SheetX, ptBottom.SheetY, 0.0R,
+        ResolveSdkObject(topLine), ptTop.SheetX, ptTop.SheetY, 0.0R,
+        ResolveSdkObject(leftLine), ptTop.SheetX, ptTop.SheetY, 0.0R), Dimension)
     End Function
 
     Private Shared Function TryCreateVerticalIntersectionDimension(dims As Dimensions,
@@ -672,11 +887,13 @@ Namespace Phase1Dimensioning
       Return TryCast(InvokeDimensionsMethod(dims, "AddLength", obj), Dimension)
     End Function
 
-    Private Sub ApplyLanePlacement(dimObj As Object, view As SdkDimensionViewInfo, laneStacks As Dictionary(Of String, Integer))
-      ApplyLanePlacement(dimObj, view, laneStacks, view.ViewName)
-    End Sub
-
-    Private Sub ApplyLanePlacement(dimObj As Object, view As SdkDimensionViewInfo, laneStacks As Dictionary(Of String, Integer), laneKey As String)
+    Private Sub ApplyLanePlacement(dimObj As Object,
+                                   view As SdkDimensionViewInfo,
+                                   laneStacks As Dictionary(Of String, Integer),
+                                   Optional laneKey As String = Nothing,
+                                   Optional ruleId As Phase1MatrixRuleId = Phase1MatrixRuleId.LaneSeparation,
+                                   Optional segmentLabel As String = Nothing,
+                                   Optional attempt As Phase1DimensionAttempt = Nothing)
       If dimObj Is Nothing OrElse view Is Nothing Then Return
       Dim key = If(String.IsNullOrWhiteSpace(laneKey), view.ViewName, laneKey)
       Dim lane As Integer = 0
@@ -685,6 +902,13 @@ Namespace Phase1Dimensioning
 
       Dim trial As New SdkDimensionTrialRecord With {.StackLaneIndex = lane, .ProximityCoordMode = "Sheet"}
       SdkDimensionPostPlacementHelper.ApplyPostCreatePipeline(dimObj, view, trial, _logger)
+
+      If Not Phase1PlacementPreferences.UseExteriorLanePlacement AndAlso attempt IsNot Nothing AndAlso
+         (ruleId = Phase1MatrixRuleId.HoleChainHorizontal OrElse
+          ruleId = Phase1MatrixRuleId.HoleChainVertical OrElse
+          ruleId = Phase1MatrixRuleId.SheetThickness) Then
+        Phase1PreferredTrackPlacement.ApplyForRule(dimObj, view, ruleId, lane, segmentLabel, attempt, _logger, ResolvePlacementRole(view))
+      End If
     End Sub
 
     Private Function ScanViews(sheet As Sheet) As List(Of SdkDimensionViewInfo)
@@ -822,9 +1046,9 @@ Namespace Phase1Dimensioning
 
     Private Shared Function ViewDimensioningOrder(ctx As Phase1ViewContext) As Integer
       If ctx Is Nothing Then Return 99
+      If ctx.IsFlatView Then Return 1
       If ctx.IsPrincipal Then Return 2
-      If ctx.IsFlatView Then Return 3
-      Return 1
+      Return 3
     End Function
 
     Private Shared Function SafeCount(collection As Object) As Integer

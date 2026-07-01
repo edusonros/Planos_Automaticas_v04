@@ -43,6 +43,9 @@ Public Class DrawingMetadataInput
 
     Public Property LinkedModelPath As String
 
+    ''' <summary>True si el usuario editó el espesor en la UI (fuente «manual»).</summary>
+    Public Property EspesorIsManual As Boolean
+
     Public Function CloneShallow() As DrawingMetadataInput
         Return DirectCast(Me.MemberwiseClone(), DrawingMetadataInput)
     End Function

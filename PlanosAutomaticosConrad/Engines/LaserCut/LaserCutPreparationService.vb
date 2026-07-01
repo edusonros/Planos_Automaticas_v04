@@ -20,7 +20,11 @@ Public Class LaserCutPreparationService
         If _logger IsNot Nothing Then _logger.Log(message)
     End Sub
 
-    Public Function BuildPieceListFromComponentItems(items As IEnumerable(Of AssemblyComponentItem), outputFolder As String) As List(Of LaserCutPieceInfo)
+    Public Function BuildPieceListFromComponentItems(items As IEnumerable(Of AssemblyComponentItem),
+                                                     outputFolder As String,
+                                                     Optional excludeKeywords As IEnumerable(Of String) = Nothing,
+                                                     Optional sourceAsmPath As String = Nothing,
+                                                     Optional applyIncludeFilters As Boolean = True) As List(Of LaserCutPieceInfo)
         Dim pieces As New Dictionary(Of String, LaserCutPieceInfo)(StringComparer.OrdinalIgnoreCase)
         If items Is Nothing Then Return New List(Of LaserCutPieceInfo)()
 
@@ -53,12 +57,144 @@ Public Class LaserCutPreparationService
                 .Status = "Falta espesor",
                 .Notes = "Indique espesor y material"
             }
-            info.SourceDftPath = ResolveExistingPieceDraftPath(info, outputFolder)
+            If Not String.IsNullOrWhiteSpace(sourceAsmPath) Then
+                info.SourceAssemblyPaths = New List(Of String) From {sourceAsmPath.Trim()}
+            End If
+            info.SourceDftPath = LaserCutDraftPathResolver.Resolve(info, outputFolder)
             pieces(fullPath) = info
             Log("[LASER][PIECE][ADD] file=" & info.FileName)
         Next
 
-        Return pieces.Values.OrderBy(Function(p) p.FileNameNoExt, StringComparer.OrdinalIgnoreCase).ToList()
+        Dim list = pieces.Values.OrderBy(Function(p) p.FileNameNoExt, StringComparer.OrdinalIgnoreCase).ToList()
+        If applyIncludeFilters Then
+            Dim filteredCount As Integer = LaserCutPartFilters.ApplyIncludeFilters(list, excludeKeywords, AddressOf Log)
+            If filteredCount > 0 Then
+                Log("[LASER][FILTER][SUMMARY] desmarcadas=" & filteredCount.ToString(CultureInfo.InvariantCulture))
+            End If
+        End If
+        Return list
+    End Function
+
+    ''' <summary>Fusiona piezas de varios ASM (misma ruta = pieza común; suma cantidades).</summary>
+    Public Function MergePieceListsFromAssemblies(pieceListsByAsm As IEnumerable(Of KeyValuePair(Of String, List(Of LaserCutPieceInfo))),
+                                                  excludeKeywords As IEnumerable(Of String)) As List(Of LaserCutPieceInfo)
+        Dim merged As New Dictionary(Of String, LaserCutPieceInfo)(StringComparer.OrdinalIgnoreCase)
+        If pieceListsByAsm Is Nothing Then Return New List(Of LaserCutPieceInfo)()
+
+        For Each entry In pieceListsByAsm
+            Dim asmPath As String = If(entry.Key, "").Trim()
+            Dim list = entry.Value
+            If list Is Nothing Then Continue For
+
+            For Each piece In list
+                If piece Is Nothing OrElse String.IsNullOrWhiteSpace(piece.FilePath) Then Continue For
+
+                If merged.ContainsKey(piece.FilePath) Then
+                    Dim target = merged(piece.FilePath)
+                    target.Quantity += Math.Max(1, piece.Quantity)
+                    MergeSourceAssemblyPath(target, asmPath)
+                    MergePieceMetadata(target, piece)
+                Else
+                    Dim clone As LaserCutPieceInfo = ClonePieceForMerge(piece)
+                    MergeSourceAssemblyPath(clone, asmPath)
+                    merged(piece.FilePath) = clone
+                End If
+            Next
+        Next
+
+        Dim result = merged.Values.
+            OrderByDescending(Function(p) p.AssemblyHitCount).
+            ThenBy(Function(p) p.FileNameNoExt, StringComparer.OrdinalIgnoreCase).
+            ToList()
+
+        Dim filteredCount As Integer = LaserCutPartFilters.ApplyIncludeFilters(result, excludeKeywords, AddressOf Log)
+        Dim commonCount As Integer = result.Where(Function(p) p.IsCommonAcrossAssemblies()).Count()
+        Log("[LASER][MERGE][SUMMARY] piezas=" & result.Count.ToString(CultureInfo.InvariantCulture) &
+            " comunes=" & commonCount.ToString(CultureInfo.InvariantCulture) &
+            " desmarcadas=" & filteredCount.ToString(CultureInfo.InvariantCulture))
+        Return result
+    End Function
+
+    Public Function MergeHardwareLists(lists As IEnumerable(Of List(Of AssemblyHardwareItem))) As List(Of AssemblyHardwareItem)
+        Dim merged As New Dictionary(Of String, AssemblyHardwareItem)(StringComparer.OrdinalIgnoreCase)
+        If lists Is Nothing Then Return New List(Of AssemblyHardwareItem)()
+
+        For Each list In lists
+            If list Is Nothing Then Continue For
+            For Each item In list
+                If item Is Nothing OrElse String.IsNullOrWhiteSpace(item.FilePath) Then Continue For
+                If merged.ContainsKey(item.FilePath) Then
+                    merged(item.FilePath).Quantity += Math.Max(1, item.Quantity)
+                Else
+                    merged(item.FilePath) = New AssemblyHardwareItem With {
+                        .Category = item.Category,
+                        .FilePath = item.FilePath,
+                        .FileName = item.FileName,
+                        .FileNameNoExt = item.FileNameNoExt,
+                        .Kind = item.Kind,
+                        .Quantity = Math.Max(1, item.Quantity),
+                        .SizeSpec = item.SizeSpec,
+                        .Notes = item.Notes
+                    }
+                End If
+            Next
+        Next
+
+        Return merged.Values.OrderBy(Function(h) h.Category, StringComparer.OrdinalIgnoreCase).
+            ThenBy(Function(h) h.FileNameNoExt, StringComparer.OrdinalIgnoreCase).ToList()
+    End Function
+
+    Private Shared Sub MergeSourceAssemblyPath(piece As LaserCutPieceInfo, asmPath As String)
+        If piece Is Nothing OrElse String.IsNullOrWhiteSpace(asmPath) Then Return
+        If piece.SourceAssemblyPaths Is Nothing Then piece.SourceAssemblyPaths = New List(Of String)()
+        If Not piece.SourceAssemblyPaths.Any(Function(p) String.Equals(p, asmPath, StringComparison.OrdinalIgnoreCase)) Then
+            piece.SourceAssemblyPaths.Add(asmPath)
+        End If
+    End Sub
+
+    Private Shared Sub MergePieceMetadata(target As LaserCutPieceInfo, source As LaserCutPieceInfo)
+        If target Is Nothing OrElse source Is Nothing Then Return
+        If String.IsNullOrWhiteSpace(target.Material) AndAlso Not String.IsNullOrWhiteSpace(source.Material) Then
+            target.Material = source.Material
+        End If
+        If (Not target.ThicknessMm.HasValue OrElse target.ThicknessMm.Value <= 0) AndAlso
+           source.ThicknessMm.HasValue AndAlso source.ThicknessMm.Value > 0 Then
+            target.ThicknessMm = source.ThicknessMm
+            target.ThicknessText = source.ThicknessText
+        ElseIf String.IsNullOrWhiteSpace(target.ThicknessText) AndAlso Not String.IsNullOrWhiteSpace(source.ThicknessText) Then
+            target.ThicknessText = source.ThicknessText
+        End If
+        If String.IsNullOrWhiteSpace(target.SourceDftPath) AndAlso Not String.IsNullOrWhiteSpace(source.SourceDftPath) Then
+            target.SourceDftPath = source.SourceDftPath
+        End If
+        If source.HasFlatPattern.HasValue AndAlso Not target.HasFlatPattern.HasValue Then
+            target.HasFlatPattern = source.HasFlatPattern
+        End If
+        If source.IsBent.HasValue AndAlso Not target.IsBent.HasValue Then
+            target.IsBent = source.IsBent
+        End If
+    End Sub
+
+    Private Shared Function ClonePieceForMerge(piece As LaserCutPieceInfo) As LaserCutPieceInfo
+        Return New LaserCutPieceInfo With {
+            .Include = piece.Include,
+            .FilePath = piece.FilePath,
+            .FileName = piece.FileName,
+            .FileNameNoExt = piece.FileNameNoExt,
+            .FileType = piece.FileType,
+            .ThicknessMm = piece.ThicknessMm,
+            .ThicknessText = piece.ThicknessText,
+            .Material = piece.Material,
+            .Quantity = Math.Max(1, piece.Quantity),
+            .IsSheetMetal = piece.IsSheetMetal,
+            .HasFlatPattern = piece.HasFlatPattern,
+            .IsBent = piece.IsBent,
+            .SourceDftPath = piece.SourceDftPath,
+            .Status = piece.Status,
+            .Notes = piece.Notes,
+            .PlacedViewMode = piece.PlacedViewMode,
+            .SourceAssemblyPaths = New List(Of String)()
+        }
     End Function
 
     Public Function BuildHardwareListFromComponentItems(items As IEnumerable(Of AssemblyComponentItem)) As List(Of AssemblyHardwareItem)
@@ -97,7 +233,7 @@ Public Class LaserCutPreparationService
         If pieces Is Nothing Then Return
         For Each p In pieces
             If p Is Nothing Then Continue For
-            Dim dftPath As String = ResolveExistingPieceDraftPath(p, outputFolder)
+            Dim dftPath As String = LaserCutDraftPathResolver.Resolve(p, outputFolder, MasterOutputPathService.GetSessionFolder())
             If Not String.IsNullOrWhiteSpace(dftPath) Then
                 Try
                     Dim dftData As DrawingMetadataInput = Nothing
@@ -162,7 +298,7 @@ Public Class LaserCutPreparationService
         For Each p In pieces
             If p Is Nothing OrElse Not p.Include Then Continue For
             TryCopyFile(p.FilePath, dir3d, "[LASER][COPY][3D]")
-            Dim dftPath As String = ResolveExistingPieceDraftPath(p, outputFolder)
+            Dim dftPath As String = LaserCutDraftPathResolver.Resolve(p, outputFolder)
             If Not String.IsNullOrWhiteSpace(dftPath) Then
                 TryCopyFile(dftPath, dirDft, "[LASER][COPY][DFT]")
             End If
@@ -226,24 +362,6 @@ Public Class LaserCutPreparationService
     End Function
 
     Public Shared Function ResolveExistingPieceDraftPath(piece As LaserCutPieceInfo, outputFolder As String) As String
-        If piece Is Nothing Then Return ""
-        If Not String.IsNullOrWhiteSpace(piece.SourceDftPath) AndAlso File.Exists(piece.SourceDftPath) Then Return piece.SourceDftPath
-        If String.IsNullOrWhiteSpace(outputFolder) Then Return ""
-
-        Dim stem As String = Path.GetFileNameWithoutExtension(piece.FilePath)
-        Dim direct As String = Path.Combine(outputFolder, stem & ".dft")
-        If File.Exists(direct) Then Return direct
-
-        Dim numbered = Directory.GetFiles(outputFolder, stem & "_*.dft", SearchOption.TopDirectoryOnly).
-            OrderByDescending(Function(f) File.GetLastWriteTimeUtc(f)).
-            ToList()
-        If numbered.Count > 0 Then Return numbered(0)
-
-        Dim anyMatch = Directory.GetFiles(outputFolder, stem & "*.dft", SearchOption.TopDirectoryOnly).
-            OrderByDescending(Function(f) File.GetLastWriteTimeUtc(f)).
-            ToList()
-        If anyMatch.Count > 0 Then Return anyMatch(0)
-
-        Return ""
+        Return LaserCutDraftPathResolver.Resolve(piece, outputFolder)
     End Function
 End Class

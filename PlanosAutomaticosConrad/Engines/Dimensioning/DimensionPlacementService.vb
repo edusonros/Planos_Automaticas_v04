@@ -305,28 +305,12 @@ Public NotInheritable Class DimensionPlacementService
     End Function
 
     Public Shared Function TryReadDimensionRange(dimensionObj As Object) As Boolean
-        Try
-            Dim x1 As Double = 0, y1 As Double = 0, x2 As Double = 0, y2 As Double = 0
-            CallByName(dimensionObj, "Range", CallType.Method, x1, y1, x2, y2)
-            Return True
-        Catch
-            Return False
-        End Try
+        Dim minX As Double = 0R, minY As Double = 0R, maxX As Double = 0R, maxY As Double = 0R
+        Return TryReadDimensionRangeValues(dimensionObj, minX, minY, maxX, maxY)
     End Function
 
     Public Shared Function TryReadDimensionRangeValues(dimensionObj As Object, ByRef minX As Double, ByRef minY As Double, ByRef maxX As Double, ByRef maxY As Double) As Boolean
-        minX = 0R : minY = 0R : maxX = 0R : maxY = 0R
-        Try
-            Dim x1 As Double = 0, y1 As Double = 0, x2 As Double = 0, y2 As Double = 0
-            CallByName(dimensionObj, "Range", CallType.Method, x1, y1, x2, y2)
-            minX = Math.Min(x1, x2)
-            minY = Math.Min(y1, y2)
-            maxX = Math.Max(x1, x2)
-            maxY = Math.Max(y1, y2)
-            Return AreFinite(minX, minY, maxX, maxY)
-        Catch
-            Return False
-        End Try
+        Return SdkDrawingViewCoordinateTransform.TryReadDimensionRange(dimensionObj, minX, minY, maxX, maxY)
     End Function
 
     Public Shared Function TryReadTrackDistance(dimensionObj As Object) As Double
@@ -369,22 +353,44 @@ Public NotInheritable Class DimensionPlacementService
         End Try
     End Function
 
-    ''' <summary>TrackDistance tipico para cotas TOTAL fuera de pieza (metros). Basado en auditoria DFT: cadenas 0-0,011 m; totales mal colocadas 0,17-0,34 m.</summary>
+    ''' <summary>TrackDistance tipico para cotas TOTAL fuera de pieza (metros). Manual bandeja: ~66 mm sobre span ~1,12 m.</summary>
     Public Shared Function ComputeTotalTrackDistanceMeters(viewSpanMeters As Double,
                                                            side As DimensionPlacementSide,
                                                            Optional stackLane As Integer = 0) As Double
         If viewSpanMeters <= 0R Then viewSpanMeters = 0.01R
-        Dim laneBoost As Double = 1.0R + (Math.Max(stackLane, 0) * 0.2R)
-        Dim baseTrack As Double = Math.Max(viewSpanMeters * 0.06R * laneBoost, 0.008R)
-        Dim maxTrack As Double = Math.Min(Math.Max(viewSpanMeters * 0.12R, 0.025R), 0.04R)
+        Dim laneBoost As Double = 1.0R + (Math.Max(stackLane, 0) * 0.15R)
+        Dim baseTrack As Double = Math.Max(viewSpanMeters * 0.06R * laneBoost, 0.011R)
+        Dim maxTrack As Double = Math.Min(Math.Max(viewSpanMeters * 0.08R, 0.04R), Phase1Dimensioning.Phase1PlacementPreferences.MaxTotalTrackMeters)
         Return SignedTrackOffsetMeters(side, Math.Min(baseTrack, maxTrack))
+    End Function
+
+    Public Shared Function BuildExteriorTrackCandidates(spanMeters As Double,
+                                                        side As DimensionPlacementSide,
+                                                        stackLane As Integer) As IList(Of Double)
+        Dim seen As New HashSet(Of Double)()
+        Dim results As New List(Of Double)()
+
+        For lane = Math.Max(stackLane, 0) To Math.Max(stackLane, 0) + 3
+            Dim track = ComputeTotalTrackDistanceMeters(spanMeters, side, lane)
+            Dim key = Math.Round(track, 6)
+            If seen.Add(key) Then results.Add(track)
+        Next
+
+        For Each magnitude In Phase1Dimensioning.Phase1PlacementPreferences.ExteriorTrackLadderMeters
+            Dim track = SignedTrackOffsetMeters(side, magnitude)
+            Dim key = Math.Round(track, 6)
+            If seen.Add(key) Then results.Add(track)
+        Next
+
+        results.Sort(Function(a, b) Math.Abs(a).CompareTo(Math.Abs(b)))
+        Return results
     End Function
 
     Public Shared Function IsReasonableTotalTrackDistance(trackMeters As Double, viewSpanMeters As Double) As Boolean
         If Double.IsNaN(trackMeters) Then Return False
         Dim absTrack = Math.Abs(NormalizeTrackDistanceMeters(trackMeters))
         If absTrack < 0.006R Then Return False
-        Dim maxAllowed = Math.Min(Math.Max(viewSpanMeters * 0.15R, 0.03R), 0.045R)
+        Dim maxAllowed = Math.Min(Math.Max(viewSpanMeters * 0.15R, 0.04R), Phase1Dimensioning.Phase1PlacementPreferences.MaxTotalTrackMeters + 0.01R)
         Return absTrack <= maxAllowed
     End Function
 

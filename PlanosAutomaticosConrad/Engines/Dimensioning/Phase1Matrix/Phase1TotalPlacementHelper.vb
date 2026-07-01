@@ -13,11 +13,19 @@ Namespace Phase1Dimensioning
   ''' TrackDistance en metros Solid Edge (~8-45 mm). Sin mover vistas.
   ''' </summary>
   Public NotInheritable Class Phase1TotalPlacementHelper
-    Private Const MinOutsideMargin As Double = 0.002R
-    Private Const MaxTrackSweepAttempts As Integer = 5
+    Private Const MinOutsideMargin As Double = Phase1PlacementPreferences.MinOutsideMarginMeters
+    Private Const MaxTrackSweepAttempts As Integer = Phase1PlacementPreferences.MaxTrackBumpAttempts
 
     Private Sub New()
     End Sub
+
+    Public Shared Function TryExteriorPlacement(dimObj As Object,
+                                              view As SdkDimensionViewInfo,
+                                              isHorizontal As Boolean,
+                                              stackLane As Integer,
+                                              logger As AppLogger) As Boolean
+      Return EnsureOutsidePiece(dimObj, view, isHorizontal, stackLane, logger)
+    End Function
 
     Public Shared Function EnsureHorizontalTotalOutsidePiece(dimObj As Object,
                                                              view As SdkDimensionViewInfo,
@@ -45,6 +53,87 @@ Namespace Phase1Dimensioning
                                               isHorizontal As Boolean,
                                               Optional dimObj As Object = Nothing) As Boolean
       Return Not IsTotalOutsidePiece(minX, minY, maxX, maxY, view, isHorizontal, dimObj)
+    End Function
+
+    Public Shared Function IsHorizontalDimensionBelowPiece(minX As Double,
+                                                          minY As Double,
+                                                          maxX As Double,
+                                                          maxY As Double,
+                                                          view As SdkDimensionViewInfo,
+                                                          Optional dimObj As Object = Nothing) As Boolean
+      If view Is Nothing Then Return False
+      If Double.IsNaN(minX) OrElse Double.IsNaN(maxX) OrElse Double.IsNaN(minY) OrElse Double.IsNaN(maxY) Then Return False
+
+      Dim dMinX = minX
+      Dim dMinY = minY
+      Dim dMaxX = maxX
+      Dim dMaxY = maxY
+      If Not TryNormalizeRangeToSheetSpace(view, dMinX, dMinY, dMaxX, dMaxY) Then Return False
+
+      Dim spanX = Math.Abs(dMaxX - dMinX)
+      Dim spanY = Math.Abs(dMaxY - dMinY)
+      If spanX < spanY * 1.25R Then Return False
+
+      Dim pieceMinX As Double, pieceMinY As Double, pieceMaxX As Double, pieceMaxY As Double
+      If Not TryResolvePieceBBox(view, Nothing, pieceMinX, pieceMinY, pieceMaxX, pieceMaxY) Then Return False
+
+      Dim dimLineY = ResolveDimensionLineCoordinate(dMinX, dMinY, dMaxX, dMaxY, isHorizontal:=True,
+                                                    pieceMinX, pieceMinY, pieceMaxX, pieceMaxY)
+      Return dimLineY < pieceMinY - MinOutsideMargin
+    End Function
+
+    Public Shared Function IsVerticalDimensionRightOfPiece(minX As Double,
+                                                         minY As Double,
+                                                         maxX As Double,
+                                                         maxY As Double,
+                                                         view As SdkDimensionViewInfo,
+                                                         Optional dimObj As Object = Nothing) As Boolean
+      If view Is Nothing Then Return False
+      If Double.IsNaN(minX) OrElse Double.IsNaN(maxX) OrElse Double.IsNaN(minY) OrElse Double.IsNaN(maxY) Then Return False
+
+      Dim dMinX = minX
+      Dim dMinY = minY
+      Dim dMaxX = maxX
+      Dim dMaxY = maxY
+      If Not TryNormalizeRangeToSheetSpace(view, dMinX, dMinY, dMaxX, dMaxY) Then Return False
+
+      Dim spanX = Math.Abs(dMaxX - dMinX)
+      Dim spanY = Math.Abs(dMaxY - dMinY)
+      If spanY < spanX * 1.25R Then Return False
+
+      Dim pieceMinX As Double, pieceMinY As Double, pieceMaxX As Double, pieceMaxY As Double
+      If Not TryResolvePieceBBox(view, Nothing, pieceMinX, pieceMinY, pieceMaxX, pieceMaxY) Then Return False
+
+      Dim dimLineX = ResolveDimensionLineCoordinate(dMinX, dMinY, dMaxX, dMaxY, isHorizontal:=False,
+                                                    pieceMinX, pieceMinY, pieceMaxX, pieceMaxY)
+      Return dimLineX > pieceMaxX + MinOutsideMargin
+    End Function
+
+    Public Shared Function IsVerticalDimensionInsidePiece(minX As Double,
+                                                          minY As Double,
+                                                          maxX As Double,
+                                                          maxY As Double,
+                                                          view As SdkDimensionViewInfo,
+                                                          Optional dimObj As Object = Nothing) As Boolean
+      If view Is Nothing Then Return False
+      If Double.IsNaN(minX) OrElse Double.IsNaN(maxX) OrElse Double.IsNaN(minY) OrElse Double.IsNaN(maxY) Then Return False
+
+      Dim dMinX = minX
+      Dim dMinY = minY
+      Dim dMaxX = maxX
+      Dim dMaxY = maxY
+      If Not TryNormalizeRangeToSheetSpace(view, dMinX, dMinY, dMaxX, dMaxY) Then Return False
+
+      Dim spanX = Math.Abs(dMaxX - dMinX)
+      Dim spanY = Math.Abs(dMaxY - dMinY)
+      If spanY < spanX * 1.25R Then Return False
+
+      Dim pieceMinX As Double, pieceMinY As Double, pieceMaxX As Double, pieceMaxY As Double
+      If Not TryResolvePieceBBox(view, Nothing, pieceMinX, pieceMinY, pieceMaxX, pieceMaxY) Then Return False
+
+      Dim dimLineX = ResolveDimensionLineCoordinate(dMinX, dMinY, dMaxX, dMaxY, isHorizontal:=False,
+                                                    pieceMinX, pieceMinY, pieceMaxX, pieceMaxY)
+      Return dimLineX > pieceMinX + MinOutsideMargin AndAlso dimLineX < pieceMaxX - MinOutsideMargin
     End Function
 
     Public Shared Function IsTotalOutsidePiece(minX As Double,
@@ -87,8 +176,15 @@ Namespace Phase1Dimensioning
       Dim pieceH = Math.Max(pieceMaxY - pieceMinY, 0.000001R)
       Dim spanMeters = DimensionPlacementService.NormalizeGeometrySpanToMeters(Math.Max(pieceW, pieceH))
 
-      Dim preferred = If(isHorizontal, DimensionPlacementSide.Top, DimensionPlacementSide.Right)
-      Dim alternate = If(isHorizontal, DimensionPlacementSide.Bottom, DimensionPlacementSide.Left)
+      Dim preferred As DimensionPlacementSide
+      Dim alternate As DimensionPlacementSide
+      If isHorizontal Then
+        preferred = If(Phase1PlacementPreferences.PreferHorizontalTop, DimensionPlacementSide.Top, DimensionPlacementSide.Bottom)
+        alternate = If(Phase1PlacementPreferences.PreferHorizontalTop, DimensionPlacementSide.Bottom, DimensionPlacementSide.Top)
+      Else
+        preferred = If(Phase1PlacementPreferences.PreferVerticalLeft, DimensionPlacementSide.Left, DimensionPlacementSide.Right)
+        alternate = If(Phase1PlacementPreferences.PreferVerticalLeft, DimensionPlacementSide.Right, DimensionPlacementSide.Left)
+      End If
       Dim sides = New DimensionPlacementSide() {preferred, alternate}
 
       Dim minX As Double, minY As Double, maxX As Double, maxY As Double
@@ -98,6 +194,7 @@ Namespace Phase1Dimensioning
           If TryApplyExteriorTrack(dimObj, view, isHorizontal, side, spanMeters, lane, pieceMinX, pieceMinY, pieceMaxX, pieceMaxY, logger) Then
             SdkDimensionPostPlacementHelper.TryUpdateStatus(dimObj)
             If DimensionPlacementService.TryReadDimensionRangeValues(dimObj, minX, minY, maxX, maxY) AndAlso
+               IsDimensionRangeOnViewSheet(minX, minY, maxX, maxY, view) AndAlso
                IsTotalOutsidePiece(minX, minY, maxX, maxY, view, isHorizontal, dimObj) Then
               logger?.Log("[PHASE1][TOTAL_OUTSIDE][OK] view=" & view.ViewName &
                           " axis=" & If(isHorizontal, "H", "V") &
@@ -129,74 +226,119 @@ Namespace Phase1Dimensioning
                                                   logger As AppLogger) As Boolean
       If dimObj Is Nothing OrElse view Is Nothing Then Return False
 
-      For Each laneOffset In New Integer() {0, 1, 2}
-        Dim lane = stackLane + laneOffset
-        Dim targetTrack = DimensionPlacementService.ComputeTotalTrackDistanceMeters(spanMeters, side, lane)
-        Try
-          CallByName(dimObj, "TrackDistance", CallType.Let, targetTrack)
-          SdkDimensionPostPlacementHelper.TryUpdateStatus(dimObj)
-        Catch
-          Continue For
-        End Try
+      TryAlignProjectionToPreferredSide(dimObj, isHorizontal, side, logger)
 
-        Dim minX As Double, minY As Double, maxX As Double, maxY As Double
-        If DimensionPlacementService.TryReadDimensionRangeValues(dimObj, minX, minY, maxX, maxY) AndAlso
-           IsTotalOutsidePiece(minX, minY, maxX, maxY, view, isHorizontal, dimObj) Then
-          Return True
-        End If
+      Dim trackCandidates = DimensionPlacementService.BuildExteriorTrackCandidates(spanMeters, side, stackLane)
+      For Each targetTrack In trackCandidates
+        For flip As Integer = 0 To 1
+          If flip = 1 AndAlso Not TryToggleProjectionLineDirection(dimObj) Then Continue For
+
+          Dim writeResult = Phase1DimensionPlacementAudit.TryWriteTrackDistance(
+              dimObj, targetTrack, "EXTERIOR_TRACK", If(isHorizontal, "H", "V") & "_track" & Fmt(Math.Abs(targetTrack)),
+              view.ViewName, logger)
+          If Not writeResult.WriteOk Then Continue For
+
+          Dim minX As Double, minY As Double, maxX As Double, maxY As Double
+          If DimensionPlacementService.TryReadDimensionRangeValues(dimObj, minX, minY, maxX, maxY) AndAlso
+             IsDimensionRangeOnViewSheet(minX, minY, maxX, maxY, view) AndAlso
+             IsTotalOutsidePiece(minX, minY, maxX, maxY, view, isHorizontal, dimObj) Then
+            Return True
+          End If
+        Next
       Next
 
-      Return TryRelocateToPieceSide(dimObj, view, side, spanMeters, stackLane,
-                                    pieceMinX, pieceMinY, pieceMaxX, pieceMaxY,
-                                    If(isHorizontal, "PHASE1_H_TOTAL", "PHASE1_V_TOTAL"), logger)
+      Return False
     End Function
 
-    Private Shared Function TryRelocateToPieceSide(dimObj As Object,
-                                                   view As SdkDimensionViewInfo,
-                                                   side As DimensionPlacementSide,
-                                                   spanMeters As Double,
-                                                   stackLane As Integer,
-                                                   pieceMinX As Double,
-                                                   pieceMinY As Double,
-                                                   pieceMaxX As Double,
-                                                   pieceMaxY As Double,
-                                                   label As String,
-                                                   logger As AppLogger) As Boolean
-      Dim offsetMeters = Math.Abs(DimensionPlacementService.ComputeTotalTrackDistanceMeters(spanMeters, side, stackLane))
-      Dim offsetNative = offsetMeters
-      If view.Geometry IsNot Nothing AndAlso DimensionPlacementService.SheetCoordinatesLookLikeMillimeters(view.Geometry) Then
-        offsetNative = offsetMeters * 1000.0R
+    Private Shared Sub TryAlignProjectionToPreferredSide(dimObj As Object,
+                                                         isHorizontal As Boolean,
+                                                         side As DimensionPlacementSide,
+                                                         logger As AppLogger)
+      If dimObj Is Nothing Then Return
+      If IsProjectionOnPreferredSide(dimObj, isHorizontal, side) Then Return
+
+      For attempt As Integer = 0 To 1
+        If TryToggleProjectionLineDirection(dimObj) Then
+          SdkDimensionPostPlacementHelper.TryUpdateStatus(dimObj)
+          If IsProjectionOnPreferredSide(dimObj, isHorizontal, side) Then
+            logger?.Log("[PHASE1][PROJ_ALIGN][OK] axis=" & If(isHorizontal, "H", "V") &
+                        " side=" & side.ToString() &
+                        " angle=" & Fmt(ReadProjectionLineAngle1(dimObj)))
+            Return
+          End If
+        End If
+      Next
+    End Sub
+
+    Private Shared Function IsProjectionOnPreferredSide(dimObj As Object,
+                                                      isHorizontal As Boolean,
+                                                      side As DimensionPlacementSide) As Boolean
+      Dim angle = ReadProjectionLineAngle1(dimObj)
+      If Double.IsNaN(angle) Then Return True
+      Dim preferred = PreferredProjectionAngle(side, isHorizontal)
+      Return IsAngleNear(angle, preferred, 0.45R)
+    End Function
+
+    Private Shared Function PreferredProjectionAngle(side As DimensionPlacementSide, isHorizontal As Boolean) As Double
+      If isHorizontal Then
+        If side = DimensionPlacementSide.Top Then Return Math.PI / 2.0R
+        Return 3.0R * Math.PI / 2.0R
       End If
+      If side = DimensionPlacementSide.Left Then Return Math.PI
+      Return 0.0R
+    End Function
 
-      Dim anchorX = (pieceMinX + pieceMaxX) * 0.5R
-      Dim anchorY = (pieceMinY + pieceMaxY) * 0.5R
-      Select Case side
-        Case DimensionPlacementSide.Top
-          anchorY = pieceMaxY + offsetNative
-        Case DimensionPlacementSide.Bottom
-          anchorY = pieceMinY - offsetNative
-        Case DimensionPlacementSide.Left
-          anchorX = pieceMinX - offsetNative
-        Case Else
-          anchorX = pieceMaxX + offsetNative
-      End Select
-
-      Dim candidate As New DimensionCandidate With {
-        .ViewName = view.ViewName,
-        .PlacementSide = side,
-        .AnchorX = anchorX,
-        .AnchorY = anchorY,
-        .Label = label & "_SHEET"
-      }
-      If Not DimensionPlacementService.TryRelocateDimension(dimObj, candidate, view.Geometry, logger) Then Return False
-
-      Dim targetTrack = DimensionPlacementService.ComputeTotalTrackDistanceMeters(spanMeters, side, stackLane)
+    Private Shared Function ReadProjectionLineAngle1(dimObj As Object) As Double
+      If dimObj Is Nothing Then Return Double.NaN
       Try
-        CallByName(dimObj, "TrackDistance", CallType.Let, targetTrack)
-        SdkDimensionPostPlacementHelper.TryUpdateStatus(dimObj)
+        Return Convert.ToDouble(CallByName(dimObj, "ProjectionLineAngle1", CallType.Get), CultureInfo.InvariantCulture)
       Catch
+        Return Double.NaN
       End Try
-      Return True
+    End Function
+
+    Private Shared Function IsAngleNear(angle As Double, target As Double, tolerance As Double) As Boolean
+      angle = NormalizeAngle(angle)
+      target = NormalizeAngle(target)
+      Dim delta = Math.Abs(angle - target)
+      If delta > Math.PI Then delta = (2.0R * Math.PI) - delta
+      Return delta <= tolerance
+    End Function
+
+    Private Shared Function NormalizeAngle(angle As Double) As Double
+      While angle < 0.0R
+        angle += 2.0R * Math.PI
+      End While
+      While angle >= 2.0R * Math.PI
+        angle -= 2.0R * Math.PI
+      End While
+      Return angle
+    End Function
+
+    Public Shared Function IsDimensionRangeOnViewSheet(minX As Double,
+                                                     minY As Double,
+                                                     maxX As Double,
+                                                     maxY As Double,
+                                                     view As SdkDimensionViewInfo) As Boolean
+      If view Is Nothing Then Return False
+      If Double.IsNaN(view.SheetBBoxMinX) OrElse Double.IsNaN(view.SheetBBoxMaxX) Then Return True
+
+      Dim dMinX = minX
+      Dim dMinY = minY
+      Dim dMaxX = maxX
+      Dim dMaxY = maxY
+      If Not TryNormalizeRangeToSheetSpace(view, dMinX, dMinY, dMaxX, dMaxY) Then Return False
+
+      Dim cx = (dMinX + dMaxX) * 0.5R
+      Dim cy = (dMinY + dMaxY) * 0.5R
+      Dim spanX = Math.Max(view.SheetBBoxMaxX - view.SheetBBoxMinX, 0.001R)
+      Dim spanY = Math.Max(view.SheetBBoxMaxY - view.SheetBBoxMinY, 0.001R)
+      Dim marginX = Math.Max(spanX * 0.85R, 0.04R)
+      Dim marginY = Math.Max(spanY * 0.85R, 0.04R)
+      Dim vCx = (view.SheetBBoxMinX + view.SheetBBoxMaxX) * 0.5R
+      Dim vCy = (view.SheetBBoxMinY + view.SheetBBoxMaxY) * 0.5R
+
+      Return Math.Abs(cx - vCx) <= marginX AndAlso Math.Abs(cy - vCy) <= marginY
     End Function
 
     Public Shared Sub EnsureChainDimensionOutsidePiece(dimObj As Object,
@@ -224,13 +366,36 @@ Namespace Phase1Dimensioning
       minX = 0R : minY = 0R : maxX = 0R : maxY = 0R
       If view Is Nothing Then Return False
 
-      If view.Geometry IsNot Nothing AndAlso view.Geometry.Lines IsNot Nothing AndAlso view.Geometry.Lines.Count > 0 Then
+      Dim sheetMinX As Double = Double.NaN
+      Dim sheetMinY As Double = Double.NaN
+      Dim sheetMaxX As Double = Double.NaN
+      Dim sheetMaxY As Double = Double.NaN
+      If Not Double.IsNaN(view.SheetBBoxMinX) AndAlso Not Double.IsNaN(view.SheetBBoxMaxX) Then
+        sheetMinX = Math.Min(view.SheetBBoxMinX, view.SheetBBoxMaxX)
+        sheetMaxX = Math.Max(view.SheetBBoxMinX, view.SheetBBoxMaxX)
+        sheetMinY = Math.Min(view.SheetBBoxMinY, view.SheetBBoxMaxY)
+        sheetMaxY = Math.Max(view.SheetBBoxMinY, view.SheetBBoxMaxY)
+      ElseIf view.Geometry IsNot Nothing AndAlso view.Geometry.Width > 0.000001R AndAlso view.Geometry.Height > 0.000001R Then
+        sheetMinX = view.Geometry.MinX
+        sheetMinY = view.Geometry.MinY
+        sheetMaxX = view.Geometry.MaxX
+        sheetMaxY = view.Geometry.MaxY
+      End If
+
+      If view.Geometry IsNot Nothing AndAlso view.Geometry.Lines IsNot Nothing AndAlso view.Geometry.Lines.Count > 0 AndAlso
+         Not Double.IsNaN(sheetMinX) Then
         Dim xs As New List(Of Double)()
         Dim ys As New List(Of Double)()
+        Dim margin = Math.Max(Math.Max(sheetMaxX - sheetMinX, sheetMaxY - sheetMinY) * 0.05R, 0.002R)
         For Each line In view.Geometry.Lines
           If line Is Nothing Then Continue For
-          xs.Add(line.X1) : xs.Add(line.X2)
-          ys.Add(line.Y1) : ys.Add(line.Y2)
+          For Each pt In New (Double, Double)() {(line.X1, line.Y1), (line.X2, line.Y2)}
+            If pt.Item1 >= sheetMinX - margin AndAlso pt.Item1 <= sheetMaxX + margin AndAlso
+               pt.Item2 >= sheetMinY - margin AndAlso pt.Item2 <= sheetMaxY + margin Then
+              xs.Add(pt.Item1)
+              ys.Add(pt.Item2)
+            End If
+          Next
         Next
         If xs.Count > 0 AndAlso ys.Count > 0 Then
           minX = xs.Min()
@@ -241,19 +406,11 @@ Namespace Phase1Dimensioning
         End If
       End If
 
-      If Not Double.IsNaN(view.SheetBBoxMinX) AndAlso Not Double.IsNaN(view.SheetBBoxMaxX) Then
-        minX = Math.Min(view.SheetBBoxMinX, view.SheetBBoxMaxX)
-        maxX = Math.Max(view.SheetBBoxMinX, view.SheetBBoxMaxX)
-        minY = Math.Min(view.SheetBBoxMinY, view.SheetBBoxMaxY)
-        maxY = Math.Max(view.SheetBBoxMinY, view.SheetBBoxMaxY)
-        Return True
-      End If
-
-      If view.Geometry IsNot Nothing AndAlso view.Geometry.Width > 0.000001R AndAlso view.Geometry.Height > 0.000001R Then
-        minX = view.Geometry.MinX
-        minY = view.Geometry.MinY
-        maxX = view.Geometry.MaxX
-        maxY = view.Geometry.MaxY
+      If Not Double.IsNaN(sheetMinX) Then
+        minX = sheetMinX
+        minY = sheetMinY
+        maxX = sheetMaxX
+        maxY = sheetMaxY
         Return True
       End If
 
@@ -315,6 +472,17 @@ Namespace Phase1Dimensioning
 
       Dim centerX = (pieceMinX + pieceMaxX) * 0.5R
       Return If(Math.Abs(rMinX - centerX) <= Math.Abs(rMaxX - centerX), rMinX, rMaxX)
+    End Function
+
+    Private Shared Function TryToggleProjectionLineDirection(dimObj As Object) As Boolean
+      If dimObj Is Nothing Then Return False
+      Try
+        Dim current = Convert.ToBoolean(CallByName(dimObj, "ProjectionLineDirection", CallType.Get), CultureInfo.InvariantCulture)
+        CallByName(dimObj, "ProjectionLineDirection", CallType.Let, Not current)
+        Return True
+      Catch
+        Return False
+      End Try
     End Function
 
     Private Shared Function Fmt(value As Double) As String

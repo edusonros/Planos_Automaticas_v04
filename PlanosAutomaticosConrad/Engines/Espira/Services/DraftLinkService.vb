@@ -1320,17 +1320,7 @@ Namespace EspiraConrad_Automatizacion.Services
         End Function
 
         Private Shared Function IsSamePath(path1 As String, path2 As String) As Boolean
-            If String.IsNullOrWhiteSpace(path1) OrElse String.IsNullOrWhiteSpace(path2) Then
-                Return False
-            End If
-
-            Try
-                Return String.Equals(IO.Path.GetFullPath(path1),
-                                     IO.Path.GetFullPath(path2),
-                                     StringComparison.OrdinalIgnoreCase)
-            Catch ex As Exception
-                Return String.Equals(path1, path2, StringComparison.OrdinalIgnoreCase)
-            End Try
+            Return EspiraPathHelper.AreEquivalentPaths(path1, path2)
         End Function
 
         Private Sub TryCloseDraftWithoutSaving(dftDoc As SolidEdgeDraft.DraftDocument,

@@ -58,6 +58,52 @@ Public NotInheritable Class LaserCutPartFilters
         Return Nothing
     End Function
 
+  Public Shared Function FindMatchingExcludeKeyword(filePath As String, keywords As IEnumerable(Of String)) As String
+        If String.IsNullOrWhiteSpace(filePath) Then Return Nothing
+        Dim baseName As String = IO.Path.GetFileNameWithoutExtension(filePath)
+        If String.IsNullOrWhiteSpace(baseName) Then Return Nothing
+
+        Dim normalized As String = baseName.ToLowerInvariant()
+        For Each kw In If(keywords, Enumerable.Empty(Of String)())
+            If String.IsNullOrWhiteSpace(kw) Then Continue For
+            Dim token As String = kw.Trim().ToLowerInvariant()
+            If token.Length = 0 Then Continue For
+            If normalized.Contains(token) Then Return kw.Trim()
+        Next
+
+        Return Nothing
+    End Function
+
+    ''' <summary>Desmarca piezas cuyo nombre contiene alguna palabra tabú (sigue visible en la tabla).</summary>
+    Public Shared Function ApplyIncludeFilters(pieces As IList(Of LaserCutPieceInfo),
+                                             keywords As IEnumerable(Of String),
+                                             Optional log As Action(Of String) = Nothing) As Integer
+        If pieces Is Nothing OrElse pieces.Count = 0 Then Return 0
+
+        Dim unchecked As Integer = 0
+        For Each piece In pieces
+            If piece Is Nothing Then Continue For
+
+            Dim match As String = FindMatchingExcludeKeyword(piece.FilePath, keywords)
+            If String.IsNullOrWhiteSpace(match) Then Continue For
+
+            piece.Include = False
+            Dim note As String = "Excluida por filtro: " & match
+            If String.IsNullOrWhiteSpace(piece.Notes) Then
+                piece.Notes = note
+            ElseIf piece.Notes.IndexOf(note, StringComparison.OrdinalIgnoreCase) < 0 Then
+                piece.Notes = piece.Notes & " | " & note
+            End If
+
+            unchecked += 1
+            If log IsNot Nothing Then
+                log("[LASER][FILTER][UNCHECK] file=" & piece.FileName & " keyword=" & match)
+            End If
+        Next
+
+        Return unchecked
+    End Function
+
     Public Shared Function TryParseSizeSpec(filePath As String) As String
         If String.IsNullOrWhiteSpace(filePath) Then Return ""
         Dim baseName As String = IO.Path.GetFileNameWithoutExtension(filePath)

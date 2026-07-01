@@ -253,11 +253,12 @@ Namespace SdkMethodTests
                 view.RawBBoxMinX, view.RawBBoxMinY, view.RawBBoxMaxX, view.RawBBoxMaxY, 0.35R, 0.6R, 2.0R, 3.0R)
         End Sub
 
-        Private Shared Function TryReadDimensionRange(dimObj As Object,
-                                                      ByRef minX As Double,
-                                                      ByRef minY As Double,
-                                                      ByRef maxX As Double,
-                                                      ByRef maxY As Double) As Boolean
+        ''' <summary>Lee Dimension.Range con COM tipado (ByRef). CallByName devuelve (0,0)-(0,0).</summary>
+        Public Shared Function TryReadDimensionRange(dimObj As Object,
+                                                     ByRef minX As Double,
+                                                     ByRef minY As Double,
+                                                     ByRef maxX As Double,
+                                                     ByRef maxY As Double) As Boolean
             minX = 0R : minY = 0R : maxX = 0R : maxY = 0R
             If dimObj Is Nothing Then Return False
 
@@ -270,12 +271,27 @@ Namespace SdkMethodTests
                     minY = Math.Min(y1, y2)
                     maxX = Math.Max(x1, x2)
                     maxY = Math.Max(y1, y2)
-                    Return AreFinite(minX, minY, maxX, maxY)
+                    Return IsNonDegenerateRange(minX, minY, maxX, maxY)
                 End If
             Catch
             End Try
 
-            Return DimensionPlacementService.TryReadDimensionRangeValues(dimObj, minX, minY, maxX, maxY)
+            Try
+                Dim x1 As Double = 0R, y1 As Double = 0R, x2 As Double = 0R, y2 As Double = 0R
+                CallByName(dimObj, "Range", CallType.Method, x1, y1, x2, y2)
+                minX = Math.Min(x1, x2)
+                minY = Math.Min(y1, y2)
+                maxX = Math.Max(x1, x2)
+                maxY = Math.Max(y1, y2)
+                Return IsNonDegenerateRange(minX, minY, maxX, maxY)
+            Catch
+                Return False
+            End Try
+        End Function
+
+        Private Shared Function IsNonDegenerateRange(minX As Double, minY As Double, maxX As Double, maxY As Double) As Boolean
+            If Not AreFinite(minX, minY, maxX, maxY) Then Return False
+            Return (Math.Abs(maxX - minX) + Math.Abs(maxY - minY)) > 0.000001R
         End Function
 
         Public Shared Function IsPlacementSuspectForView(dimObj As Object, view As SdkDimensionViewInfo) As Boolean

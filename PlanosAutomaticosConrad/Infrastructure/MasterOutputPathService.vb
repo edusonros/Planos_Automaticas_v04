@@ -9,10 +9,29 @@ Imports System.Text
 ''' Los nombres de archivo se conservan sin prefijos ni sufijos numerados.
 ''' </summary>
 Public NotInheritable Class MasterOutputPathService
-    Public Const RootFolder As String = "C:\logs y planos nuevos"
+    Public Const DefaultRootFolder As String = "C:\logs y planos nuevos"
 
     Private Shared ReadOnly SessionLock As New Object()
+    Private Shared _configuredRootFolder As String = DefaultRootFolder
     Private Shared _currentSessionFolder As String = String.Empty
+
+    Public Shared ReadOnly Property RootFolder As String
+        Get
+            SyncLock SessionLock
+                Return If(String.IsNullOrWhiteSpace(_configuredRootFolder), DefaultRootFolder, _configuredRootFolder)
+            End SyncLock
+        End Get
+    End Property
+
+    Public Shared Sub SetConfiguredRootFolder(folderPath As String)
+        SyncLock SessionLock
+            If String.IsNullOrWhiteSpace(folderPath) Then
+                _configuredRootFolder = DefaultRootFolder
+            Else
+                _configuredRootFolder = folderPath.Trim()
+            End If
+        End SyncLock
+    End Sub
 
     Private Sub New()
     End Sub

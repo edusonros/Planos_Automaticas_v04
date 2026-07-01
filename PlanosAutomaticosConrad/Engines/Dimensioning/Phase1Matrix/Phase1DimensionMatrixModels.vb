@@ -21,6 +21,7 @@ Namespace Phase1Dimensioning
         HoleChainVertical = 13
         PartialLength = 14
         PatternQuantityDiameter = 15
+        SheetThickness = 16
     End Enum
 
     Public Class Phase1DimensionAttempt
@@ -32,6 +33,7 @@ Namespace Phase1Dimensioning
         Public Property Created As Boolean
         Public Property Accepted As Boolean
         Public Property RejectReason As String
+        Public Property RemovedByFilter As String
         Public Property ExpectedModelValue As Double = Double.NaN
         Public Property ExpectedSheetValue As Double = Double.NaN
         Public Property CreatedValue As Double = Double.NaN
@@ -43,6 +45,13 @@ Namespace Phase1Dimensioning
         Public Property PlacementStatus As String
         Public Property ProximityMode As String
         Public Property Notes As String
+        ''' <summary>TrackDistance (m) justo tras crear SDK, antes de ajuste de track.</summary>
+        Public Property TrackDistanceAtRawMeters As Double = Double.NaN
+        ''' <summary>TrackDistance (m) tras ajuste preferido, al entrar en gate.</summary>
+        Public Property TrackDistanceAtCreateMeters As Double = Double.NaN
+        ''' <summary>TrackDistance (m) al aceptar la cota.</summary>
+        Public Property TrackDistanceMeters As Double = Double.NaN
+        Public Property AbsoluteTrackDistanceMeters As Double = Double.NaN
     End Class
 
     Public Class Phase1DimensionDocumentResult
@@ -61,6 +70,7 @@ Namespace Phase1Dimensioning
         Public Property DimensionsColoredBlue As Integer
         Public Property ComErrors As Integer
         Public Property ReportPath As String
+        Public Property DimensionAuditReportPath As String
         Public Property Attempts As New List(Of Phase1DimensionAttempt)()
         Public Property Messages As New List(Of String)()
     End Class
