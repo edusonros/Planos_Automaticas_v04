@@ -132,6 +132,9 @@ Public NotInheritable Class UiThemeService
             control.BackColor = UiThemePalette.InputBackground
             control.ForeColor = UiThemePalette.TextPrimary
 
+        ElseIf TypeOf control Is DataGridView Then
+            StyleDataGridView(DirectCast(control, DataGridView))
+
         ElseIf Not TypeOf control Is Form Then
             control.BackColor = UiThemePalette.FormBackground
             control.ForeColor = UiThemePalette.TextPrimary
@@ -157,6 +160,40 @@ Public NotInheritable Class UiThemeService
         End If
         Return UiThemePalette.FormBackground
     End Function
+
+    Private Shared Sub StyleDataGridView(grid As DataGridView)
+        If grid Is Nothing Then Return
+
+        grid.EnableHeadersVisualStyles = True
+        grid.BorderStyle = BorderStyle.FixedSingle
+        grid.GridColor = UiThemePalette.Border
+        grid.BackgroundColor = UiThemePalette.SurfaceElevated
+
+        Dim rowBack = If(UiThemePalette.IsDark, UiThemePalette.InputBackground, Color.White)
+        Dim rowAlt = If(UiThemePalette.IsDark,
+                         Color.FromArgb(Math.Min(255, UiThemePalette.InputBackground.R + 6),
+                                        Math.Min(255, UiThemePalette.InputBackground.G + 6),
+                                        Math.Min(255, UiThemePalette.InputBackground.B + 6)),
+                         Color.FromArgb(248, 250, 252))
+
+        grid.DefaultCellStyle.BackColor = rowBack
+        grid.DefaultCellStyle.ForeColor = UiThemePalette.TextPrimary
+        grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(
+            Math.Min(255, UiThemePalette.Accent.R + 40),
+            Math.Min(255, UiThemePalette.Accent.G + 40),
+            Math.Min(255, UiThemePalette.Accent.B + 20))
+        grid.DefaultCellStyle.SelectionForeColor = UiThemePalette.AccentText
+        grid.AlternatingRowsDefaultCellStyle.BackColor = rowAlt
+        grid.AlternatingRowsDefaultCellStyle.ForeColor = UiThemePalette.TextPrimary
+
+        grid.ColumnHeadersDefaultCellStyle.BackColor = UiThemePalette.Surface
+        grid.ColumnHeadersDefaultCellStyle.ForeColor = UiThemePalette.TextPrimary
+        grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = UiThemePalette.Surface
+        grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = UiThemePalette.TextPrimary
+        grid.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.Single
+        grid.RowHeadersDefaultCellStyle.BackColor = UiThemePalette.Surface
+        grid.RowHeadersDefaultCellStyle.ForeColor = UiThemePalette.TextSecondary
+    End Sub
 
     Private Shared Sub StyleButton(button As Button)
         If button Is Nothing Then Return

@@ -11,8 +11,65 @@ Public NotInheritable Class DrawingMetadataService
     Private Const TolMm As Double = 0.5R
     Private Const PhysPropAccuracy As Double = 0.0001R
 
+    Private Class MetadataDocumentContext
+        Public Property DraftDoc As Object
+        Public Property ModelDoc As Object
+        Public Property LinkedModelPath As String = String.Empty
+    End Class
+
     Private Sub New()
     End Sub
+
+    Private Shared Function OpenDraftAndLinkedModel(session As SolidEdgeSession,
+                                                   dftPath As String,
+                                                   fallbackModelPath As String,
+                                                   logger As AppLogger) As MetadataDocumentContext
+        Dim context As New MetadataDocumentContext()
+        If session Is Nothing OrElse session.ApplicationObject Is Nothing Then Return context
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then Return context
+
+        context.DraftDoc = CallByName(CallByName(session.ApplicationObject, "Documents", CallType.Get), "Open", CallType.Method, dftPath)
+        logger?.Log("[METADATA][DFT_OPEN][OK] " & dftPath)
+
+        context.LinkedModelPath = ResolveLinkedModelPath(context.DraftDoc, dftPath, fallbackModelPath, logger)
+        context.ModelDoc = TryOpenModelDocument(context.DraftDoc, context.LinkedModelPath, session.ApplicationObject, logger)
+        Return context
+    End Function
+
+    Private Shared Function ResolveLinkedModelPath(draftDoc As Object,
+                                                  dftPath As String,
+                                                  fallbackModelPath As String,
+                                                  logger As AppLogger) As String
+        If Not String.IsNullOrWhiteSpace(fallbackModelPath) AndAlso File.Exists(fallbackModelPath) Then
+            Dim ext As String = Path.GetExtension(fallbackModelPath).ToLowerInvariant()
+            If ext = ".par" OrElse ext = ".psm" OrElse ext = ".asm" Then Return fallbackModelPath.Trim()
+        End If
+
+        Dim linkedModelPath As String = TryGetPrimaryLinkedModelFullPath(draftDoc)
+        If String.IsNullOrWhiteSpace(linkedModelPath) Then linkedModelPath = TryInferModelPathBesideDft(dftPath)
+        If String.IsNullOrWhiteSpace(linkedModelPath) Then linkedModelPath = fallbackModelPath
+        If Not String.IsNullOrWhiteSpace(linkedModelPath) Then linkedModelPath = linkedModelPath.Trim()
+        If Not String.IsNullOrWhiteSpace(linkedModelPath) Then logger?.Log("[METADATA][MODEL][RESOLVE] " & linkedModelPath)
+        Return linkedModelPath
+    End Function
+
+    Private Shared Function TryOpenModelDocument(draftDoc As Object,
+                                                modelPath As String,
+                                                app As Object,
+                                                logger As AppLogger) As Object
+        Dim modelDoc As Object = TryOpenLinkedModelDocument(draftDoc, modelPath, logger)
+        If modelDoc IsNot Nothing Then Return modelDoc
+        If app Is Nothing OrElse String.IsNullOrWhiteSpace(modelPath) OrElse Not File.Exists(modelPath) Then Return Nothing
+
+        Try
+            modelDoc = CallByName(CallByName(app, "Documents", CallType.Get), "Open", CallType.Method, modelPath)
+            logger?.Log("[METADATA][MODEL_OPEN][OK] " & modelPath)
+            Return modelDoc
+        Catch exOpenModel As Exception
+            logger?.Warn("[METADATA][MODEL_OPEN][WARN] " & exOpenModel.Message)
+            Return Nothing
+        End Try
+    End Function
 
     Public Shared Function TryLoadMetadataFromModelFile(modelPath As String,
                                                         showSe As Boolean,
@@ -43,6 +100,8 @@ Public NotInheritable Class DrawingMetadataService
                 EnrichPartListPhysicalFields(doc, Nothing, data, logger)
             End If
 
+            data.EnsurePartListRowsFromSingleFields()
+
             Return True
         Catch ex As Exception
             logger.Error("[METADATA][MODEL][FAIL] " & ex.Message)
@@ -66,33 +125,30 @@ Public NotInheritable Class DrawingMetadataService
         If Not String.Equals(Path.GetExtension(dftPath), ".dft", StringComparison.OrdinalIgnoreCase) Then Return False
 
         Dim session As New SolidEdgeSession(logger)
-        Dim draftDoc As Object = Nothing
-        Dim modelDoc As Object = Nothing
+        Dim context As MetadataDocumentContext = Nothing
 
         Try
             OleMessageFilter.Register()
             If Not session.Connect(showSe) Then Return False
 
             logger.Log("[METADATA][DFT][OPEN][TRY] " & dftPath)
-            draftDoc = CallByName(CallByName(session.ApplicationObject, "Documents", CallType.Get), "Open", CallType.Method, dftPath)
-            logger.Log("[METADATA][DFT][OPEN][OK]")
+            context = OpenDraftAndLinkedModel(session, dftPath, String.Empty, logger)
+            If context Is Nothing OrElse context.DraftDoc Is Nothing Then Return False
+            data.LinkedModelPath = context.LinkedModelPath
 
-            Dim linkedModelPath As String = TryGetPrimaryLinkedModelFullPath(draftDoc)
-            If String.IsNullOrWhiteSpace(linkedModelPath) Then linkedModelPath = TryInferModelPathBesideDft(dftPath)
-            data.LinkedModelPath = linkedModelPath
+            PopulateCommonTitleBlockFields(context.DraftDoc, dftPath, data, logger, "DFT")
+            PopulatePartListFieldsFromDocument(context.DraftDoc, dftPath, data, logger, "DFT")
+            OverlayDraftPartListCustomKeys(context.DraftDoc, data, logger)
+            EnrichPartListPhysicalFields(context.ModelDoc, context.DraftDoc, data, logger)
 
-            modelDoc = TryOpenLinkedModelDocument(draftDoc, linkedModelPath, logger)
+            Dim partListTable = PartsListTableReader.TryReadPartListTableFromDraft(context.DraftDoc, logger)
+            PartsListTableReader.OverlayTableOnMetadata(data, partListTable, logger)
 
-            PopulateCommonTitleBlockFields(draftDoc, dftPath, data, logger, "DFT")
-            PopulatePartListFieldsFromDocument(draftDoc, dftPath, data, logger, "DFT")
-            OverlayDraftPartListCustomKeys(draftDoc, data, logger)
-            EnrichPartListPhysicalFields(modelDoc, draftDoc, data, logger)
-
-            If modelDoc IsNot Nothing AndAlso Not String.IsNullOrWhiteSpace(linkedModelPath) Then
+            If context.ModelDoc IsNot Nothing AndAlso Not String.IsNullOrWhiteSpace(context.LinkedModelPath) Then
                 Dim modelData As New DrawingMetadataInput()
-                PopulateCommonTitleBlockFields(modelDoc, linkedModelPath, modelData, logger, "modelo")
-                PopulatePartListFieldsFromDocument(modelDoc, linkedModelPath, modelData, logger, "modelo")
-                ApplySinglePartExplicitRules(linkedModelPath, modelData, logger)
+                PopulateCommonTitleBlockFields(context.ModelDoc, context.LinkedModelPath, modelData, logger, "modelo")
+                PopulatePartListFieldsFromDocument(context.ModelDoc, context.LinkedModelPath, modelData, logger, "modelo")
+                ApplySinglePartExplicitRules(context.LinkedModelPath, modelData, logger)
                 FillEmptyFieldsFromModel(data, modelData)
             End If
 
@@ -101,8 +157,13 @@ Public NotInheritable Class DrawingMetadataService
             logger.Error("[METADATA][DFT][FAIL] " & ex.Message)
             Return False
         Finally
-            TryCloseDocument(modelDoc, False, logger)
-            TryCloseDocument(draftDoc, False, logger)
+            If session.ApplicationObject IsNot Nothing Then
+                SolidEdgeUiPolicy.TryEnsureSolidEdgeVisible(session.ApplicationObject)
+            End If
+            If context IsNot Nothing Then
+                TryCloseDocument(context.ModelDoc, False, logger)
+                TryCloseDocument(context.DraftDoc, False, logger)
+            End If
             session.Disconnect()
             Try
                 OleMessageFilter.Revoke()
@@ -110,6 +171,133 @@ Public NotInheritable Class DrawingMetadataService
             End Try
         End Try
     End Function
+
+    ''' <summary>Solo espesor y material sobre documentos ya abiertos (sin LHD ni peso).</summary>
+    Public Shared Sub PopulateEspesorAndMaterialOnly(modelDoc As Object,
+                                                     draftDoc As Object,
+                                                     modelPath As String,
+                                                     data As DrawingMetadataInput,
+                                                     logger As AppLogger)
+        If data Is Nothing Then Return
+
+        Dim materialDoc As Object = If(modelDoc, draftDoc)
+        If materialDoc IsNot Nothing AndAlso String.IsNullOrWhiteSpace(data.Material) Then
+            TryDetectMaterial(materialDoc, logger, data)
+        End If
+
+        TryDetectEspesor(modelDoc, draftDoc, logger, data)
+    End Sub
+
+    ''' <summary>Lectura rápida espesor/material reutilizando una sesión Solid Edge ya conectada.</summary>
+    Public Shared Function TryReadEspesorAndMaterialQuick(session As SolidEdgeSession,
+                                                          filePath As String,
+                                                          logger As AppLogger,
+                                                          ByRef data As DrawingMetadataInput) As Boolean
+        data = New DrawingMetadataInput()
+        If session Is Nothing OrElse Not session.IsConnected OrElse session.ApplicationObject Is Nothing Then Return False
+        If String.IsNullOrWhiteSpace(filePath) OrElse Not File.Exists(filePath) Then Return False
+
+        Dim doc As Object = Nothing
+        Try
+            logger?.Log("[METADATA][LASER][OPEN][TRY] " & filePath)
+            doc = TryOpenDocumentQuiet(session.ApplicationObject, filePath)
+            If doc Is Nothing Then Return False
+            logger?.Log("[METADATA][LASER][OPEN][OK]")
+
+            data.LinkedModelPath = filePath
+            PopulateEspesorAndMaterialOnly(doc, Nothing, filePath, data, logger)
+            Return Not String.IsNullOrWhiteSpace(data.Espesor) OrElse Not String.IsNullOrWhiteSpace(data.Material)
+        Catch ex As Exception
+            logger?.Warn("[METADATA][LASER][FAIL] " & ex.Message)
+            Return False
+        Finally
+            TryCloseDocument(doc, False, logger)
+            TryDoIdle(session.ApplicationObject)
+        End Try
+    End Function
+
+    ''' <summary>Lectura rápida desde DFT colindante o enlazado; reutiliza sesión SE.</summary>
+    Public Shared Function TryReadEspesorAndMaterialFromDraftQuick(session As SolidEdgeSession,
+                                                                   dftPath As String,
+                                                                   preferredModelPath As String,
+                                                                   logger As AppLogger,
+                                                                   ByRef data As DrawingMetadataInput) As Boolean
+        data = New DrawingMetadataInput()
+        If session Is Nothing OrElse Not session.IsConnected OrElse session.ApplicationObject Is Nothing Then Return False
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then Return False
+        If Not String.Equals(Path.GetExtension(dftPath), ".dft", StringComparison.OrdinalIgnoreCase) Then Return False
+
+        Dim draftDoc As Object = Nothing
+        Dim modelDoc As Object = Nothing
+        Try
+            logger?.Log("[METADATA][LASER][DFT][TRY] " & dftPath)
+            draftDoc = TryOpenDocumentQuiet(session.ApplicationObject, dftPath)
+            If draftDoc Is Nothing Then Return False
+
+            Dim linkedModelPath As String = TryGetPrimaryLinkedModelFullPath(draftDoc)
+            If String.IsNullOrWhiteSpace(linkedModelPath) Then linkedModelPath = TryInferModelPathBesideDft(dftPath)
+            If String.IsNullOrWhiteSpace(linkedModelPath) AndAlso Not String.IsNullOrWhiteSpace(preferredModelPath) Then
+                linkedModelPath = preferredModelPath.Trim()
+            End If
+            data.LinkedModelPath = linkedModelPath
+
+            modelDoc = TryOpenLinkedModelDocument(draftDoc, linkedModelPath, logger)
+            PopulateEspesorAndMaterialOnly(modelDoc, draftDoc, linkedModelPath, data, logger)
+            Return Not String.IsNullOrWhiteSpace(data.Espesor) OrElse Not String.IsNullOrWhiteSpace(data.Material)
+        Catch ex As Exception
+            logger?.Warn("[METADATA][LASER][DFT][FAIL] " & ex.Message)
+            Return False
+        Finally
+            TryCloseDocument(modelDoc, False, logger)
+            TryCloseDocument(draftDoc, False, logger)
+            TryDoIdle(session.ApplicationObject)
+        End Try
+    End Function
+
+    Private Shared Function TryOpenDocumentQuiet(app As Object, filePath As String) As Object
+        If app Is Nothing OrElse String.IsNullOrWhiteSpace(filePath) Then Return Nothing
+
+        Dim existing = TryFindOpenDocumentInApplication(app, filePath)
+        If existing IsNot Nothing Then Return existing
+
+        Dim documents As Object = CallByName(app, "Documents", CallType.Get)
+        Try
+            Return CallByName(documents, "Open", CallType.Method, filePath, True, False, False)
+        Catch
+            Try
+                Return CallByName(documents, "Open", CallType.Method, filePath)
+            Catch
+                Return Nothing
+            End Try
+        End Try
+    End Function
+
+    Private Shared Function TryFindOpenDocumentInApplication(app As Object, filePath As String) As Object
+        If app Is Nothing OrElse String.IsNullOrWhiteSpace(filePath) Then Return Nothing
+        Dim fullPath As String = Path.GetFullPath(filePath)
+        Try
+            Dim documents As Object = CallByName(app, "Documents", CallType.Get)
+            Dim count As Integer = Convert.ToInt32(CallByName(documents, "Count", CallType.Get), CultureInfo.InvariantCulture)
+            For index As Integer = 1 To count
+                Dim doc As Object = CallByName(documents, "Item", CallType.Method, index)
+                If doc Is Nothing Then Continue For
+                Dim docPath As String = Convert.ToString(CallByName(doc, "FullName", CallType.Get))
+                If String.Equals(Path.GetFullPath(docPath), fullPath, StringComparison.OrdinalIgnoreCase) Then
+                    Return doc
+                End If
+            Next
+        Catch
+        End Try
+        Return Nothing
+    End Function
+
+    Private Shared Sub TryDoIdle(app As Object)
+        If app Is Nothing Then Return
+        Try
+            CallByName(app, "DoIdle", CallType.Method)
+        Catch
+        End Try
+    End Sub
 
     ''' <summary>Busca .par/.psm/.asm con el mismo nombre que el DFT en la misma carpeta.</summary>
     Public Shared Function TryInferModelPathBesideDft(dftPath As String) As String
@@ -133,35 +321,21 @@ Public NotInheritable Class DrawingMetadataService
                                                           preferredModelPath As String,
                                                           showSe As Boolean,
                                                           logger As AppLogger) As String
-        If Not String.IsNullOrWhiteSpace(preferredModelPath) AndAlso File.Exists(preferredModelPath) Then
-            Dim ext As String = Path.GetExtension(preferredModelPath).ToLowerInvariant()
-            If ext = ".par" OrElse ext = ".psm" OrElse ext = ".asm" Then
-                Return preferredModelPath.Trim()
-            End If
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then
+            Return ResolveLinkedModelPath(Nothing, dftPath, preferredModelPath, logger)
         End If
-
-        Dim beside As String = TryInferModelPathBesideDft(dftPath)
-        If Not String.IsNullOrWhiteSpace(beside) Then
-            logger?.Log("[METADATA][MODEL][RESOLVE] Colindante al DFT: " & beside)
-            Return beside
-        End If
-
-        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then Return String.Empty
 
         Dim session As New SolidEdgeSession(logger)
         Dim draftDoc As Object = Nothing
         Try
             OleMessageFilter.Register()
-            If Not session.Connect(showSe) Then Return String.Empty
+            If Not session.Connect(showSe) Then Return ResolveLinkedModelPath(Nothing, dftPath, preferredModelPath, logger)
 
             draftDoc = CallByName(CallByName(session.ApplicationObject, "Documents", CallType.Get), "Open", CallType.Method, dftPath)
-            Dim linked As String = TryGetPrimaryLinkedModelFullPath(draftDoc)
-            If Not String.IsNullOrWhiteSpace(linked) AndAlso File.Exists(linked) Then
-                logger?.Log("[METADATA][MODEL][RESOLVE] Enlace DFT: " & linked)
-                Return linked.Trim()
-            End If
+            Return ResolveLinkedModelPath(draftDoc, dftPath, preferredModelPath, logger)
         Catch ex As Exception
             logger?.Warn("[METADATA][MODEL][RESOLVE][WARN] " & ex.Message)
+            Return ResolveLinkedModelPath(Nothing, dftPath, preferredModelPath, logger)
         Finally
             TryCloseDocument(draftDoc, False, logger)
             session.Disconnect()
@@ -170,49 +344,35 @@ Public NotInheritable Class DrawingMetadataService
             Catch
             End Try
         End Try
-
-        Return String.Empty
     End Function
 
     Public Shared Function ApplyMetadataToDraftAndLinkedModel(dftPath As String,
                                                               metadata As DrawingMetadataInput,
                                                               fallbackModelPath As String,
                                                               showSe As Boolean,
-                                                              logger As AppLogger) As Boolean
+                                                              logger As AppLogger,
+                                                              Optional applyPartList As Boolean = True) As Boolean
         If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) OrElse metadata Is Nothing Then Return False
 
         Dim session As New SolidEdgeSession(logger)
-        Dim draftDoc As Object = Nothing
-        Dim modelDoc As Object = Nothing
+        Dim context As MetadataDocumentContext = Nothing
 
         Try
             OleMessageFilter.Register()
             If Not session.Connect(showSe) Then Return False
 
-            draftDoc = CallByName(CallByName(session.ApplicationObject, "Documents", CallType.Get), "Open", CallType.Method, dftPath)
-            logger.Log("[METADATA][APPLY][DFT_OPEN][OK] " & dftPath)
+            context = OpenDraftAndLinkedModel(session, dftPath, fallbackModelPath, logger)
+            If context Is Nothing OrElse context.DraftDoc Is Nothing Then Return False
 
-            Dim modelPath As String = ResolveModelPathForMetadataApply(draftDoc, dftPath, fallbackModelPath, logger)
-            metadata.LinkedModelPath = modelPath
-            modelDoc = TryOpenLinkedModelDocument(draftDoc, modelPath, logger)
-            If modelDoc Is Nothing AndAlso Not String.IsNullOrWhiteSpace(modelPath) AndAlso File.Exists(modelPath) Then
-                Try
-                    modelDoc = CallByName(CallByName(session.ApplicationObject, "Documents", CallType.Get), "Open", CallType.Method, modelPath)
-                    logger.Log("[METADATA][APPLY][MODEL_OPEN][OK] " & modelPath)
-                Catch exOpenModel As Exception
-                    logger.Warn("[METADATA][APPLY][MODEL_OPEN][WARN] " & exOpenModel.Message)
-                    modelDoc = Nothing
-                End Try
-            End If
-
+            metadata.LinkedModelPath = context.LinkedModelPath
             SolidEdgeMetadataPropertyHelper.NormalizeMetadataPlaceholders(metadata)
+            EnrichPartListPayloadFromDraft(context.DraftDoc, metadata, logger)
+            PreparePartListApplyPayload(metadata, logger)
             Dim uiEspesor As String = String.Empty
             Dim preserveUiEspesor As Boolean = metadata.EspesorIsManual
             If preserveUiEspesor AndAlso Not SolidEdgeMetadataPropertyHelper.IsMetadataPlaceholder(metadata.Espesor) Then
                 uiEspesor = NormalizeThicknessDisplay(metadata.Espesor)
             End If
-
-            EnrichPartListPhysicalFields(modelDoc, draftDoc, metadata, logger)
 
             If preserveUiEspesor AndAlso Not String.IsNullOrWhiteSpace(uiEspesor) Then
                 metadata.Espesor = uiEspesor
@@ -226,33 +386,55 @@ Public NotInheritable Class DrawingMetadataService
                            " src=" & If(metadata.LHDSource, ""))
             End If
 
-            ApplyTitleBlockProperties(draftDoc, metadata, logger)
-            ApplyPartListProperties(draftDoc, metadata, logger)
+            ApplyTitleBlockProperties(context.DraftDoc, metadata, logger)
 
-            If modelDoc IsNot Nothing Then
-                ApplyPartListProperties(modelDoc, metadata, logger)
-                ApplyTitleBlockProperties(modelDoc, metadata, logger)
-                SolidEdgeMetadataPropertyHelper.ApplyPartListSummaryOnModel(modelDoc, metadata, logger)
+            If applyPartList Then
+                ApplyPartListProperties(context.DraftDoc, metadata, logger)
+            Else
+                logger.Log("[METADATA][APPLY][PARTLIST][SKIP] Se conserva la PART LIST del DFT (solo cajetín/datos proyecto).")
             End If
 
-            If modelDoc IsNot Nothing Then
-                Dim propTextWrites As Integer = PartsListPropertyTextWriter.ApplyAllPartsListsOnDraft(modelDoc, draftDoc, metadata, logger)
+            If context.ModelDoc IsNot Nothing Then
+                ApplyTitleBlockProperties(context.ModelDoc, metadata, logger)
+                If applyPartList Then
+                    ApplyPartListProperties(context.ModelDoc, metadata, logger)
+                    SolidEdgeMetadataPropertyHelper.ApplyPartListSummaryOnModel(context.ModelDoc, metadata, logger)
+                End If
+            End If
+
+            If applyPartList Then
+                Dim propTextWrites As Integer = 0
+                If context.ModelDoc IsNot Nothing Then
+                    propTextWrites = PartsListPropertyTextWriter.ApplyAllPartsListsOnDraft(context.ModelDoc, context.DraftDoc, metadata, logger)
+                    TryMirrorEspesorOnMechanicalModel(context.ModelDoc, metadata.Espesor, logger)
+                    TrySaveDocument(context.ModelDoc, logger)
+                Else
+                    propTextWrites = PartsListPropertyTextWriter.ApplyAllPartsListsOnDraft(context.DraftDoc, context.DraftDoc, metadata, logger)
+                    logger?.Warn("[METADATA][APPLY][PROP_TEXT][DFT_ONLY] Modelo no abierto; PropertyText escrito en DFT. escritas=" &
+                                 propTextWrites.ToString(CultureInfo.InvariantCulture))
+                End If
                 logger.Log("[METADATA][APPLY][PROP_TEXT] escritas=" & propTextWrites.ToString(CultureInfo.InvariantCulture))
-                TryMirrorEspesorOnMechanicalModel(modelDoc, metadata.Espesor, logger)
-                TrySaveDocument(modelDoc, logger)
+                FinalizePartListDisplay(context.DraftDoc, metadata, logger, propTextWrites > 0)
+            ElseIf context.ModelDoc IsNot Nothing Then
+                TrySaveDocument(context.ModelDoc, logger)
+                TryUpdatePartsLists(context.DraftDoc, logger)
             End If
 
-            FinalizePartListDisplay(draftDoc, metadata, logger)
-
-            TrySaveDocument(draftDoc, logger)
-            TryActivateDocument(draftDoc, logger)
+            TrySaveDocument(context.DraftDoc, logger)
+            TryActivateDocument(context.DraftDoc, logger)
             logger.Log("[METADATA][APPLY][OK]")
             Return True
         Catch ex As Exception
             logger.Error("[METADATA][APPLY][FAIL] " & ex.Message)
             Return False
         Finally
-            TryCloseDocument(modelDoc, True, logger)
+            If session.ApplicationObject IsNot Nothing Then
+                SolidEdgeUiPolicy.TryEnsureSolidEdgeVisible(session.ApplicationObject)
+            End If
+            If context IsNot Nothing Then
+                TryCloseDocument(context.ModelDoc, True, logger)
+                TryCloseDocument(context.DraftDoc, False, logger)
+            End If
             session.Disconnect()
             Try
                 OleMessageFilter.Revoke()
@@ -407,16 +589,10 @@ Public NotInheritable Class DrawingMetadataService
             GetDocumentProperty(doc, "Custom", {"Material"}))
         data.MaterialSource = If(String.IsNullOrWhiteSpace(data.Material), "vacío", sourceTag)
 
-        Dim modelPathHint As String = If(data Is Nothing, String.Empty, If(data.LinkedModelPath, String.Empty))
-        If IsMachinedParContext(doc, sourcePath) OrElse IsMachinedParContext(Nothing, modelPathHint) Then
-            data.Espesor = String.Empty
-            data.EspesorSource = "vacío"
-        Else
-            data.Espesor = FirstNonEmpty(
-                GetDocumentProperty(doc, "Custom", {"Espesor", "Thickness", "Espesor del material"}),
-                GetDocumentProperty(doc, "MechanicalModeling", {"Sheet Metal Gauge", "Thickness"}))
-            data.EspesorSource = If(String.IsNullOrWhiteSpace(data.Espesor), "vacío", sourceTag)
-        End If
+        data.Espesor = FirstNonEmpty(
+            GetDocumentProperty(doc, "Custom", {"Espesor", "Thickness", "Espesor del material"}),
+            GetDocumentProperty(doc, "MechanicalModeling", {"Sheet Metal Gauge", "Thickness"}))
+        data.EspesorSource = If(String.IsNullOrWhiteSpace(data.Espesor), "vacío", sourceTag)
 
         data.LargoL = FirstNonEmpty(GetDocumentProperty(doc, "Custom", {"L", "Largo", "Longitud"}))
         data.AltoH = FirstNonEmpty(GetDocumentProperty(doc, "Custom", {"H", "Alto", "Altura"}))
@@ -451,12 +627,9 @@ Public NotInheritable Class DrawingMetadataService
         SetCustomPropertyAliases(doc, {"Numero", "Número", "ItemNumber", "NumeroPartList", "NumeroPieza"}, data.Numero, logger)
         SetCustomPropertyAliases(doc, {"Cantidad", "Quantity"}, data.Cantidad, logger)
         SetCustomPropertyAliases(doc, {"NombreArchivo", "FileName", "Nombre"}, data.NombreArchivo, logger)
+        SetCustomPropertyAliases(doc, {"Denominacion", "Denominación", "Titulo", "Título"}, SolidEdgeMetadataPropertyHelper.FirstNonEmpty(data.Denominacion, data.Titulo), logger)
         SetCustomPropertyAliases(doc, {"Material", "mat"}, data.Material, logger)
-        If IsMachinedParContext(doc, If(data.LinkedModelPath, String.Empty)) AndAlso String.IsNullOrWhiteSpace(data.Espesor) Then
-            ClearCustomPropertyAliases(doc, {"Espesor", "Thickness", "Espesor del material"}, logger)
-        Else
-            SetCustomPropertyAliases(doc, {"Espesor", "Thickness", "Espesor del material"}, data.Espesor, logger)
-        End If
+        SetCustomPropertyAliases(doc, {"Espesor", "Thickness", "Espesor del material"}, data.Espesor, logger)
         SetCustomPropertyAliases(doc, {"L", "Largo", "Longitud"}, data.LargoL, logger)
         SetCustomPropertyAliases(doc, {"H", "Alto", "Altura"}, data.AltoH, logger)
         SetCustomPropertyAliases(doc, {"D", "Ancho", "Profundidad", "Fondo"}, data.DatoD, logger)
@@ -511,21 +684,10 @@ Public NotInheritable Class DrawingMetadataService
 
         TryDetectEspesor(modelDoc, draftDoc, logger, data)
 
-        Dim modelPath As String = If(data Is Nothing, String.Empty, If(data.LinkedModelPath, String.Empty))
-        If IsMachinedParContext(modelDoc, modelPath) AndAlso Not data.EspesorIsManual Then
-            data.Espesor = String.Empty
-            data.EspesorSource = "vacío"
-        End If
-
         Dim l As String = String.Empty
         Dim h As String = String.Empty
         Dim d As String = String.Empty
         Dim lhdSrc As String = String.Empty
-
-        If modelDoc IsNot Nothing AndAlso PreferModelBoundingBoxForLhd(modelDoc, modelPath) Then
-            data.AltoH = String.Empty
-            data.DatoD = String.Empty
-        End If
 
         If TryComputeLhdSameAsCalcButton(draftDoc, modelDoc, logger, l, h, d, lhdSrc) Then
             data.LargoL = l
@@ -541,7 +703,7 @@ Public NotInheritable Class DrawingMetadataService
     End Sub
 
     ''' <summary>
-    ''' Tras acotar el DFT: L=max total, D=ancho (planta), H=altura (perfil), espesor desde PSM si aplica.
+    ''' Tras acotar el DFT: L=max total, D=ancho (planta), H=altura (perfil), espesor desde la pieza (.par/.psm).
     ''' Escribe propiedades custom y actualiza la PART LIST enlazada.
     ''' </summary>
     Public Shared Function TryRefreshPartListFromDraftDocument(draftDoc As Object,
@@ -645,7 +807,7 @@ Public NotInheritable Class DrawingMetadataService
         Return False
     End Function
 
-    ''' <summary>Piezas mecanizadas (.par): la caja 3D es más fiable que cotas del plano (diámetros, vistas pequeñas).</summary>
+    ''' <summary>Indica si el contexto es una pieza mecanizada (.par) distinta de chapa (.psm).</summary>
     Public Shared Function IsMachinedParContext(modelDoc As Object, Optional modelPath As String = Nothing) As Boolean
         If TryCast(modelDoc, SheetMetalDocument) IsNot Nothing Then Return False
         If TryCast(modelDoc, PartDocument) IsNot Nothing Then Return True
@@ -656,7 +818,8 @@ Public NotInheritable Class DrawingMetadataService
     End Function
 
     Private Shared Function PreferModelBoundingBoxForLhd(modelDoc As Object, Optional modelPath As String = Nothing) As Boolean
-        Return IsMachinedParContext(modelDoc, modelPath)
+        ' PAR y PSM comparten el mismo orden de cálculo L/H/D (cotas DFT → caja 3D → totales vista).
+        Return False
     End Function
 
     Private Shared Sub TryEnrichLhdFromDrawingViews(draftDoc As Object,
@@ -743,21 +906,14 @@ Public NotInheritable Class DrawingMetadataService
         Dim value As String = String.Empty
         Dim psmMm As Double = 0
         Dim isSheetMetal As Boolean = TryCast(modelDoc, SheetMetalDocument) IsNot Nothing
-        Dim isMachinedPar As Boolean = IsMachinedParContext(modelDoc, If(data Is Nothing, Nothing, data.LinkedModelPath))
 
         If modelDoc IsNot Nothing Then
-            If isSheetMetal Then
-                value = FirstNonEmpty(
-                    GetDocumentProperty(modelDoc, "Custom", {"Espesor", "Espesor del material"}),
-                    GetDocumentProperty(modelDoc, "MechanicalModeling", {"Sheet Metal Gauge", "Thickness"}))
-                If String.IsNullOrWhiteSpace(value) Then
-                    psmMm = TryGetSheetMetalThicknessMm(modelDoc, logger)
-                    If psmMm > 0 Then value = FormatNumberEs(psmMm, 2)
-                End If
-            ElseIf Not isMachinedPar Then
-                value = FirstNonEmpty(
-                    GetDocumentProperty(modelDoc, "Custom", {"Espesor", "Espesor del material"}),
-                    GetDocumentProperty(modelDoc, "MechanicalModeling", {"Sheet Metal Gauge", "Thickness"}))
+            value = FirstNonEmpty(
+                GetDocumentProperty(modelDoc, "Custom", {"Espesor", "Espesor del material", "Thickness"}),
+                GetDocumentProperty(modelDoc, "MechanicalModeling", {"Sheet Metal Gauge", "Thickness"}))
+            If isSheetMetal AndAlso String.IsNullOrWhiteSpace(value) Then
+                psmMm = TryGetSheetMetalThicknessMm(modelDoc, logger)
+                If psmMm > 0 Then value = FormatNumberEs(psmMm, 2)
             End If
         End If
 
@@ -765,20 +921,6 @@ Public NotInheritable Class DrawingMetadataService
             data.Espesor = NormalizeThicknessDisplay(value)
             data.EspesorSource = If(psmMm > 0, "PSM (chapa)", "Modelo")
             If logger IsNot Nothing Then logger.Log("[METADATA][ESPESOR][FOUND_MODEL] " & data.Espesor)
-            Return
-        End If
-
-        ' Piezas mecanizadas (.par): las cotas pequeñas del DFT no son espesor real (p. ej. 9,90 mm de un detalle).
-        If isMachinedPar Then
-            Dim fromBboxPar As String = TryInferEspesorFromModelBoundingBox(modelDoc, logger)
-            If Not String.IsNullOrWhiteSpace(fromBboxPar) Then
-                data.Espesor = fromBboxPar
-                data.EspesorSource = "Caja 3D (modelo)"
-                Return
-            End If
-            data.Espesor = String.Empty
-            data.EspesorSource = "vacío"
-            If logger IsNot Nothing Then logger.Log("[METADATA][ESPESOR][PAR_SKIP_DFT] Sin espesor automático; indicar manualmente en UI.")
             Return
         End If
 
@@ -1141,9 +1283,7 @@ Public NotInheritable Class DrawingMetadataService
         FillEmptyField(target, source, Sub(t, v) t.NombreArchivo = v, Function(t) t.NombreArchivo, Function(s) s.NombreArchivo, Sub(t) t.NombreArchivoSource = "modelo enlazado")
         FillEmptyField(target, source, Sub(t, v) t.Denominacion = v, Function(t) t.Denominacion, Function(s) s.Denominacion, Sub(t) t.DenominacionSource = "modelo enlazado")
         FillEmptyField(target, source, Sub(t, v) t.Material = v, Function(t) t.Material, Function(s) s.Material, Sub(t) t.MaterialSource = "modelo enlazado")
-        If Not IsMachinedParContext(Nothing, If(target Is Nothing, Nothing, target.LinkedModelPath)) Then
-            FillEmptyField(target, source, Sub(t, v) t.Espesor = v, Function(t) t.Espesor, Function(s) s.Espesor, Sub(t) t.EspesorSource = "modelo enlazado")
-        End If
+        FillEmptyField(target, source, Sub(t, v) t.Espesor = v, Function(t) t.Espesor, Function(s) s.Espesor, Sub(t) t.EspesorSource = "modelo enlazado")
         FillEmptyField(target, source, Sub(t, v) t.Peso = v, Function(t) t.Peso, Function(s) s.Peso, Sub(t) t.PesoSource = "modelo enlazado")
         FillEmptyField(target, source, Sub(t, v) t.LargoL = v, Function(t) t.LargoL, Function(s) s.LargoL, Nothing)
         FillEmptyField(target, source, Sub(t, v) t.AltoH = v, Function(t) t.AltoH, Function(s) s.AltoH, Nothing)
@@ -1284,8 +1424,7 @@ Public NotInheritable Class DrawingMetadataService
             End If
         End If
 
-        If Not IsMachinedParContext(Nothing, If(data.LinkedModelPath, String.Empty)) AndAlso
-           String.IsNullOrWhiteSpace(data.Espesor) AndAlso Not data.EspesorIsManual Then
+        If String.IsNullOrWhiteSpace(data.Espesor) AndAlso Not data.EspesorIsManual Then
             v = SolidEdgeMetadataPropertyHelper.CleanMetadataValue("Espesor", GetDocumentProperty(doc, "Custom", {"Espesor", "ESPESOR", "Thickness", "THICKNESS", "Thick", "Calib"}))
             If Not String.IsNullOrWhiteSpace(v) Then
                 data.Espesor = v
@@ -1974,11 +2113,70 @@ Public NotInheritable Class DrawingMetadataService
         SolidEdgeMetadataPropertyHelper.TrySetDocumentProperty(modelDoc, "MechanicalModeling", "Thickness", espesor.Trim(), logger)
     End Sub
 
-    Private Shared Sub FinalizePartListDisplay(draftDoc As Object, data As DrawingMetadataInput, logger As AppLogger)
+    Private Shared Sub FinalizePartListDisplay(draftDoc As Object,
+                                               data As DrawingMetadataInput,
+                                               logger As AppLogger,
+                                               Optional refreshPropertyTextFromModel As Boolean = False)
         If draftDoc Is Nothing OrElse data Is Nothing Then Return
-        TryUpdatePartsLists(draftDoc, logger)
-        PartsListCellWriter.PushPhysicalFieldsToDraftPartsLists(draftDoc, data, logger)
-        TryUpdatePartsLists(draftDoc, logger)
+        PartsListCellWriter.PushPartListTableToDraft(draftDoc, data, logger)
+        If refreshPropertyTextFromModel Then
+            TryUpdatePartsLists(draftDoc, logger)
+        End If
+    End Sub
+
+    ''' <summary>Antes de aplicar: cabeceras e índices de fila reales del DFT + tabla coherente con el grid.</summary>
+    Private Shared Sub EnrichPartListPayloadFromDraft(draftDoc As Object,
+                                                      data As DrawingMetadataInput,
+                                                      logger As AppLogger)
+        If draftDoc Is Nothing OrElse data Is Nothing Then Return
+
+        Dim tableSnapshot As PartListTableSnapshot = PartsListTableReader.TryReadPartListTableFromDraft(draftDoc, logger)
+        If tableSnapshot Is Nothing Then Return
+
+        PartsListTableReader.PrimeMetadataForPartListApply(data, tableSnapshot, logger)
+        logger?.Log("[METADATA][APPLY][PARTLIST][TABLE_BUILD] filas=" & If(data.PartListTableRows, New List(Of PartListTableRow)()).Count.ToString(CultureInfo.InvariantCulture) &
+                    " source=" & If(tableSnapshot.SourceCollection, String.Empty) &
+                    " linked=" & If(tableSnapshot.LinkedFileName, String.Empty) &
+                    " asm=" & If(tableSnapshot.AssemblyFileName, String.Empty))
+    End Sub
+
+    ''' <summary>Consolida filas de PART LIST de la UI en campos simples antes de escribir al DFT/modelo.</summary>
+    Private Shared Sub PreparePartListApplyPayload(data As DrawingMetadataInput, logger As AppLogger)
+        If data Is Nothing Then Return
+
+        data.EnsurePartListRowsFromSingleFields()
+        If data.PartListRows Is Nothing OrElse data.PartListRows.Count = 0 Then Return
+
+        Dim preservedTitulo As String = If(data.Titulo, String.Empty)
+        data.PartListRows(0).CopyToDrawingMetadataInput(data)
+        data.Titulo = preservedTitulo
+
+        If data.PartListTableHeaders Is Nothing OrElse data.PartListTableHeaders.Count = 0 Then
+            logger?.Warn("[METADATA][APPLY][PARTLIST][PAYLOAD][WARN] Sin cabeceras de PART LIST; solo campos simples.")
+            Return
+        End If
+        If data.PartListTableRows Is Nothing Then data.PartListTableRows = New List(Of PartListTableRow)()
+        If data.PartListTableRows.Count = 0 Then
+            PartsListTableReader.RebuildTableRowsFromMetadataRows(data, preserveExistingValues:=True)
+        End If
+        If data.PartListTableRows.Count > 0 Then
+            logger?.Log("[METADATA][APPLY][PARTLIST][PAYLOAD] filas=" & data.PartListRows.Count.ToString(CultureInfo.InvariantCulture) &
+                        " tabla=" & data.PartListTableRows.Count.ToString(CultureInfo.InvariantCulture) &
+                        " L=" & If(data.LargoL, "") &
+                        " H=" & If(data.AltoH, "") &
+                        " D=" & If(data.DatoD, "") &
+                        " esp=" & If(data.Espesor, ""))
+            Return
+        End If
+
+        PartsListTableReader.RebuildTableRowsFromMetadataRows(data)
+
+        logger?.Log("[METADATA][APPLY][PARTLIST][PAYLOAD] filas=" & data.PartListRows.Count.ToString(CultureInfo.InvariantCulture) &
+                    " tabla=" & data.PartListTableRows.Count.ToString(CultureInfo.InvariantCulture) &
+                    " L=" & If(data.LargoL, "") &
+                    " H=" & If(data.AltoH, "") &
+                    " D=" & If(data.DatoD, "") &
+                    " esp=" & If(data.Espesor, ""))
     End Sub
 
     Private Shared Sub TryUpdatePartsLists(draftDoc As Object, logger As AppLogger)

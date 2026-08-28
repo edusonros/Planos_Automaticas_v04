@@ -68,6 +68,9 @@
     <PlatformTarget>x64</PlatformTarget>
     <Prefer32Bit>true</Prefer32Bit>
   </PropertyGroup>
+  <PropertyGroup>
+    <ApplicationIcon>Assets\CONRAD_icono_multiresolucion.ico</ApplicationIcon>
+  </PropertyGroup>
   <ItemGroup>
     <Reference Include="System" />
     <Reference Include="System.Data" />
@@ -147,6 +150,7 @@
   <ItemGroup>
     <Compile Include="Core\AppPaths.vb" />
     <Compile Include="Engines\AssemblyBatch\AssemblyComponentService.vb" />
+    <Compile Include="Engines\AssemblyBatch\PsmFlatPatternAuditService.vb" />
     <Compile Include="Engines\LaserCut\AssemblyHardwareItem.vb" />
     <Compile Include="Engines\LaserCut\AssemblyHardwareListExport.vb" />
     <Compile Include="Engines\Dimensioning\DimCoreRecommended\BoundingBox2D.vb" />
@@ -166,6 +170,11 @@
     <Compile Include="Engines\Dimensioning\ADBOReferencePointKit.vb" />
     <Compile Include="Engines\Dimensioning\ADBOForensicProbeEngine.vb" />
     <Compile Include="Engines\Dimensioning\DimensionCandidate.vb" />
+    <Compile Include="Engines\Dimensioning\Common\DimensioningEngineKind.vb" />
+    <Compile Include="Engines\Dimensioning\Common\DimensioningRejectReason.vb" />
+    <Compile Include="Engines\Dimensioning\Common\DimensioningRunMetrics.vb" />
+    <Compile Include="Engines\Dimensioning\Common\DimensioningRunResult.vb" />
+    <Compile Include="Engines\Dimensioning\Common\DimensioningComparisonReportWriter.vb" />
     <Compile Include="Engines\Dimensioning\DimensionDuplicateCleanup.vb" />
     <Compile Include="Engines\Dimensioning\DimensionPlacementService.vb" />
     <Compile Include="Engines\Dimensioning\DimensionResult.vb" />
@@ -187,6 +196,9 @@
     <Compile Include="Engines\Dimensioning\SdkMethodTests\SdkDimensionMethodTestRunner.vb" />
     <Compile Include="Engines\Dimensioning\V2Recovered\AutoDimEngineV2Recovered.vb" />
     <Compile Include="Engines\Dimensioning\V2Recovered\DimensionValidationHelper.vb" />
+    <Compile Include="Engines\DraftCoordinates\DftCoordinateTypes.vb" />
+    <Compile Include="Engines\DraftCoordinates\DftSheetCoordinateResolver.vb" />
+    <Compile Include="Engines\DraftCoordinates\DftDimensionRangeDiagnostics.vb" />
     <Compile Include="Engines\Layout\LayoutEngine.vb" />
     <Compile Include="Engines\Layout\ReservedZone.vb" />
     <Compile Include="Engines\LaserCut\LaserCutPartFilters.vb" />
@@ -200,18 +212,81 @@
     <Compile Include="Engines\Metadata\DrawingMetadataService.vb" />
     <Compile Include="Engines\Metadata\SolidEdgeMetadataPropertyHelper.vb" />
     <Compile Include="Engines\Metadata\PartsListPropertyTextWriter.vb" />
+    <Compile Include="Engines\Metadata\PartListTableSnapshot.vb" />
+    <Compile Include="Engines\Metadata\PartListRowMetadata.vb" />
+    <Compile Include="Engines\Metadata\PartsListTableReader.vb" />
     <Compile Include="Engines\Metadata\PartsListCellWriter.vb" />
     <Compile Include="Engines\Diagnostics\DftAuditService.vb" />
+    <Compile Include="Engines\Diagnostics\Dft00Vs01ComparatorEngine.vb" />
+    <Compile Include="Engines\Diagnostics\DftFabricationMissingItemsPlanner.vb" />
+    <Compile Include="Engines\Diagnostics\DftFabricationExperimentalEngine.vb" />
+    <Compile Include="Engines\Diagnostics\DftDimensionsAnalysis\DftDimensionsAnalysisModels.vb" />
+    <Compile Include="Engines\Diagnostics\DftDimensionsAnalysis\DftDimensionsAnalysisReportWriter.vb" />
+    <Compile Include="Engines\Diagnostics\DftDimensionsAnalysis\DftDimensionsAnalysisRunner.vb" />
+    <Compile Include="Engines\Diagnostics\DftDimensionsAnalysis\DftDisconnectedDimensionsDiagnostic.vb" />
+    <Compile Include="Engines\Diagnostics\DftDimensionsAnalysis\DftDisconnectedDimensionsMatcher.vb" />
+    <Compile Include="Engines\Diagnostics\DftDimensionsAnalysis\DftDimensionAnchoringBaselineModels.vb" />
+    <Compile Include="Engines\Diagnostics\DftDimensionsAnalysis\DftDimensionAnchoringBaselineStore.vb" />
+    <Compile Include="Engines\Diagnostics\DftDimensionsAnalysis\DftDimensionAnchoringBaselineEngine.vb" />
+    <Compile Include="Engines\Diagnostics\DftDimensionsAnalysis\DftDimensionAnchoringAdboHelper.vb" />
+    <Compile Include="Engines\Diagnostics\DftDimensionsAnalysis\DftDimensionAnchoringVerifyHelper.vb" />
+    <Compile Include="Engines\Diagnostics\DftDimensionsAnalysis\DftDimensionAnchoringLabModels.vb" />
+    <Compile Include="Engines\Diagnostics\DftDimensionsAnalysis\DftDimensionAnchoringLabEngine.vb" />
     <Compile Include="Engines\Diagnostics\SolidEdgePropertyAuditHelper.vb" />
     <Compile Include="Engines\Diagnostics\DraftGeometryReporter.vb" />
+    <Compile Include="Engines\Diagnostics\CoordRange0\CoordRange0CliRunner.vb" />
+    <Compile Include="Engines\Diagnostics\CoordRange0\CoordRange0Engine.vb" />
+    <Compile Include="Engines\Diagnostics\CoordinateContractMatrix\CoordinateContractMatrixCliRunner.vb" />
+    <Compile Include="Engines\Diagnostics\CoordinateContractMatrix\CoordinateContractMatrixEngine.vb" />
+    <Compile Include="Engines\Diagnostics\CoordinateContractMatrix\CoordinateContractMatrixModels.vb" />
     <Compile Include="Engines\PartsList\PartsListEngine.vb" />
     <Compile Include="Engines\ViewPlacement\FlatPatternViewService.vb" />
+    <Compile Include="Engines\ViewPlacement\PsmSheetMetalHelper.vb" />
     <Compile Include="Engines\ViewPlacement\PlacedViewInfo.vb" />
     <Compile Include="Engines\ViewPlacement\ViewPlacementEngine.vb" />
     <Compile Include="Engines\ViewPlacement\ViewPlacementOptions.vb" />
     <Compile Include="Engines\ViewPlacement\ViewPlacementResult.vb" />
     <Compile Include="Form1.vb">
       <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="Form1.Dimensioning.vb">
+      <DependentUpon>Form1.vb</DependentUpon>
+    </Compile>
+    <Compile Include="Form1.Metadata.vb">
+      <DependentUpon>Form1.vb</DependentUpon>
+    </Compile>
+    <Compile Include="Form1.AssemblyBatch.vb">
+      <DependentUpon>Form1.vb</DependentUpon>
+    </Compile>
+    <Compile Include="Form1.ProjectData.vb">
+      <DependentUpon>Form1.vb</DependentUpon>
+    </Compile>
+    <Compile Include="Form1.LaserCut.vb">
+      <DependentUpon>Form1.vb</DependentUpon>
+    </Compile>
+    <Compile Include="Form1.Configuration.vb">
+      <DependentUpon>Form1.vb</DependentUpon>
+    </Compile>
+    <Compile Include="Form1.StopControl.vb">
+      <DependentUpon>Form1.vb</DependentUpon>
+    </Compile>
+    <Compile Include="Form1.UiShell.vb">
+      <DependentUpon>Form1.vb</DependentUpon>
+    </Compile>
+    <Compile Include="Form1.Dimensioning.Common.vb">
+      <DependentUpon>Form1.vb</DependentUpon>
+    </Compile>
+    <Compile Include="Form1.Dimensioning.Production.vb">
+      <DependentUpon>Form1.vb</DependentUpon>
+    </Compile>
+    <Compile Include="Form1.Dimensioning.Lab.vb">
+      <DependentUpon>Form1.vb</DependentUpon>
+    </Compile>
+    <Compile Include="Form1.Dimensioning.Internal.vb">
+      <DependentUpon>Form1.vb</DependentUpon>
+    </Compile>
+    <Compile Include="Form1.Dimensioning.ServicesUI.vb">
+      <DependentUpon>Form1.vb</DependentUpon>
     </Compile>
     <Compile Include="WorkContextEditorForm.vb">
       <SubType>Form</SubType>
@@ -225,6 +300,7 @@
       <AutoGen>True</AutoGen>
       <DependentUpon>Application.myapp</DependentUpon>
     </Compile>
+    <Compile Include="My Project\MyApplicationCli.vb" />
     <Compile Include="My Project\Resources.Designer.vb">
       <AutoGen>True</AutoGen>
       <DesignTime>True</DesignTime>
@@ -239,20 +315,26 @@
     <Compile Include="Infrastructure\AppDefaults.vb" />
     <Compile Include="Infrastructure\UiThemePalette.vb" />
     <Compile Include="Infrastructure\UiThemePreferences.vb" />
+    <Compile Include="Infrastructure\LaserCutPreferences.vb" />
     <Compile Include="Infrastructure\MetadataPreferences.vb" />
+    <Compile Include="Infrastructure\ProjectDataPreferences.vb" />
     <Compile Include="Infrastructure\WorkContextPreferences.vb" />
     <Compile Include="Infrastructure\UiThemeService.vb" />
     <Compile Include="Infrastructure\OleMessageFilter.vb" />
     <Compile Include="Infrastructure\OutputPathService.vb" />
+    <Compile Include="Infrastructure\FileBackupBeforeModifyService.vb" />
+    <Compile Include="Infrastructure\DimensioningComparisonCliRunner.vb" />
+    <Compile Include="Infrastructure\Dft00Vs01ComparatorCliRunner.vb" />
     <Compile Include="Infrastructure\MasterOutputPathService.vb" />
     <Compile Include="Infrastructure\LaboratoryOutputPathService.vb" />
+    <Compile Include="Infrastructure\SolidEdgeUiPolicy.vb" />
+    <Compile Include="Infrastructure\SolidEdgeConnectionHelper.vb" />
     <Compile Include="Infrastructure\SolidEdgeSession.vb" />
     <Compile Include="Infrastructure\SolidEdgeDraftOpener.vb" />
     <Compile Include="Infrastructure\StaComInvoker.vb" />
-    <Compile Include="Engines\Dimensioning\CleanDimensioning\CleanDimensioningModels.vb" />
-    <Compile Include="Engines\Dimensioning\CleanDimensioning\CleanDimensioningReportWriter.vb" />
-    <Compile Include="Engines\Dimensioning\CleanDimensioning\CleanDimensioningSdkStudy.vb" />
-    <Compile Include="Engines\Dimensioning\CleanDimensioning\CleanDimensioningEngineV1.vb" />
+    <Compile Include="Engines\AxisInsertion\DftAutomaticAxesModels.vb" />
+    <Compile Include="Engines\AxisInsertion\DftAutomaticAxesReportWriter.vb" />
+    <Compile Include="Engines\AxisInsertion\DftAutomaticAxesEngine.vb" />
     <Compile Include="Engines\Dimensioning\Phase1Matrix\Phase1HolePatternService.vb" />
     <Compile Include="Engines\Dimensioning\Phase1Matrix\Phase1PartialDimensionService.vb" />
     <Compile Include="Engines\Dimensioning\Phase1Matrix\Phase1DimensionViewPolicy.vb" />
@@ -275,13 +357,6 @@
     <Compile Include="Engines\Dimensioning\Phase1Matrix\Phase1DimensionMatrixEngine.vb" />
     <Compile Include="Engines\Dimensioning\Phase1Matrix\Phase1DevelopmentCheckpoint.vb" />
     <Compile Include="Engines\Dimensioning\Phase1Matrix\Phase1DimensionMatrixReportWriter.vb" />
-    <Compile Include="Engines\Dimensioning\UnifiedDimensioning\UnifiedDimensioningModels.vb" />
-    <Compile Include="Engines\Dimensioning\UnifiedDimensioning\UnifiedDimensioningGeometryExtractor.vb" />
-    <Compile Include="Engines\Dimensioning\UnifiedDimensioning\UnifiedDimensioningCandidateBuilder.vb" />
-    <Compile Include="Engines\Dimensioning\UnifiedDimensioning\UnifiedDimensioningPlacementPlanner.vb" />
-    <Compile Include="Engines\Dimensioning\UnifiedDimensioning\UnifiedDimensioningDuplicateFilter.vb" />
-    <Compile Include="Engines\Dimensioning\UnifiedDimensioning\UnifiedDimensioningReportWriter.vb" />
-    <Compile Include="Engines\Dimensioning\UnifiedDimensioning\UnifiedDimensioningEngineV1.vb" />
     <Compile Include="Engines\Dimensioning\DimPatternRecommended\Reference\AutoDimPostProcessor.vb" />
     <Compile Include="Engines\Dimensioning\DimPatternRecommended\Reference\DimPatternModels.vb" />
     <Compile Include="Engines\Espira\UiAssets.vb" />
@@ -351,6 +426,7 @@
     <Content Include="..\plantillas\Conrad\DXF_LIMPIO.dft">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Content Include="Assets\CONRAD_icono_multiresolucion.ico" />
   </ItemGroup>
   <ItemGroup>
     <Folder Include="Engines\Folding\" />

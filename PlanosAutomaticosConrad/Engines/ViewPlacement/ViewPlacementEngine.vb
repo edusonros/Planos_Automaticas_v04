@@ -140,7 +140,7 @@ Public Class ViewPlacementEngine
             saved = True
             result.Success = HasRequiredPlacedViews(result)
 
-            If result.Success AndAlso options.KeepDraftOpen AndAlso draft IsNot Nothing Then
+            If result.Success AndAlso options.KeepDraftOpen AndAlso options.OpenSolidEdgeVisible AndAlso draft IsNot Nothing Then
                 Try
                     CallByName(session.ApplicationObject, "Visible", CallType.Let, True)
                 Catch
@@ -176,6 +176,9 @@ Public Class ViewPlacementEngine
                 End Try
             End If
 
+            If options.OpenSolidEdgeVisible AndAlso session.ApplicationObject IsNot Nothing Then
+                SolidEdgeUiPolicy.TryEnsureSolidEdgeVisible(session.ApplicationObject)
+            End If
             session.Disconnect()
             AddMessage(result, "[VIEW_ENGINE][SUMMARY]")
             SyncLogger(result)

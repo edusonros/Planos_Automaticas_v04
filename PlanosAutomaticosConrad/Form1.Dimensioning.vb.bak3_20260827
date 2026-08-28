@@ -1,0 +1,1761 @@
+﻿Imports System.IO
+Imports System.Globalization
+Imports System.Diagnostics
+Imports System.Linq
+Imports System.Text
+Imports System.Runtime.InteropServices
+Imports System.Threading
+Imports System.Threading.Tasks
+Imports PlanosAutomaticosConrad.DimensioningCore
+Imports PlanosAutomaticosConrad.GeometryStudy
+Imports PlanosAutomaticosConrad.SdkMethodTests
+Imports PlanosAutomaticosConrad.Phase1Dimensioning
+Imports PlanosAutomaticosConrad.AxisInsertion
+Imports SolidEdgeDraft
+Public Partial Class Form1
+    Private Sub btnRunDimensioningV2_Click(sender As Object, e As EventArgs) Handles btnRunDimensioningV2.Click
+        txtDimensionLog.Clear()
+        BeginMasterOutputSession("dimv2", AddressOf AppendDimensionLog)
+
+        Dim dftPaths = GetSelectedDimensionDftPathsOrWarn("DIMV2", "acotar")
+        If dftPaths.Count > 0 Then
+            AppendDimensionBatchHeader("DIMV2", dftPaths)
+            ResetProgress()
+            BeginProgressOperation(dftPaths.Count)
+
+            Dim lastSuccessfulDftPath As String = String.Empty
+            For index As Integer = 0 To dftPaths.Count - 1
+                Dim currentDftPath = PrepareDimensionDftForSession(dftPaths(index), AddressOf AppendDimensionLog)
+                Dim logStartIndex As Integer = txtDimensionLog.TextLength
+
+                BeginProgressItem(index + 1, dftPaths.Count, currentDftPath, logStart:=False)
+                SetProgress(15, "Acotando DFT con Dimensioning V2")
+                AppendDimensionLog("[DIMV2][START] " & currentDftPath)
+                Dim batchLoggerV2 As New AppLogger(AddressOf AppendDimensionLog)
+                Dim batchEngineV2 As New DimensioningV2ValidatedEngine(batchLoggerV2) With {
+                    .AutoDimPragmaticVisibleFirst = True
+                }
+
+                Dim batchResultV2 As DimensionResult = batchEngineV2.AutoDimensionDraft(currentDftPath, openSolidEdgeVisible:=True)
+                AppendDimensionSummary(batchResultV2)
+                SaveDimensionOperationLog(currentDftPath, ExtractLogSegment(logStartIndex))
+                If batchResultV2.Success OrElse batchResultV2.DimensionsCreated > 0 Then
+                    lastSuccessfulDftPath = currentDftPath
+                End If
+            Next
+
+            SetProgress(100, "Dimensioning V2 por lote terminado")
+            OpenProcessedDraft(lastSuccessfulDftPath, AddressOf AppendDimensionLog)
+            EndProgressOperation()
+            Return
+        End If
+
+        Dim dftPath As String = PrepareDimensionDftForSession(ResolveDimensioningDftPath(), AddressOf AppendDimensionLog)
+
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then
+            AppendDimensionLog("[DIM][V2][WARN] Selecciona un DFT válido para acotar.")
+            Return
+        End If
+
+        AppendDimensionLog("[DIMV2][START] " & dftPath)
+        Dim logger As New AppLogger(AddressOf AppendDimensionLog)
+        Dim engine As New DimensioningV2ValidatedEngine(logger) With {
+            .AutoDimPragmaticVisibleFirst = True
+        }
+
+        Dim result As DimensionResult = engine.AutoDimensionDraft(dftPath, openSolidEdgeVisible:=True)
+        AppendDimensionSummary(result)
+        SaveDimensionOperationLog(dftPath, txtDimensionLog.Text)
+        OpenProcessedDraft(dftPath, AddressOf AppendDimensionLog)
+    End Sub
+
+    Private Sub btnRunDimensioningV2Recovered_Click(sender As Object, e As EventArgs) Handles btnRunDimensioningV2Recovered.Click
+        txtDimensionLog.Clear()
+        BeginMasterOutputSession("dimv2rec", AddressOf AppendDimensionLog)
+
+        Dim dftPaths = GetSelectedDimensionDftPathsOrWarn("DIMV2REC", "acotar")
+        If dftPaths.Count > 0 Then
+            AppendDimensionBatchHeader("DIMV2REC", dftPaths)
+            ResetProgress()
+            BeginProgressOperation(dftPaths.Count)
+
+            Dim lastSuccessfulDftPath As String = String.Empty
+            For index As Integer = 0 To dftPaths.Count - 1
+                Dim currentDftPath = PrepareDimensionDftForSession(dftPaths(index), AddressOf AppendDimensionLog)
+                Dim logStartIndex As Integer = txtDimensionLog.TextLength
+
+                BeginProgressItem(index + 1, dftPaths.Count, currentDftPath, logStart:=False)
+                SetProgress(15, "Acotando DFT con V2 Recovered")
+                AppendDimensionLog("[DIMV2REC][START] " & currentDftPath)
+                Dim batchLoggerV2Rec As New AppLogger(AddressOf AppendDimensionLog)
+                Dim batchEngineV2Rec As New AutoDimEngineV2Recovered(batchLoggerV2Rec)
+                Dim batchResultV2Rec As AutoDimV2RecoveredResult = batchEngineV2Rec.AutoDimensionDraft(currentDftPath, openSolidEdgeVisible:=True)
+
+                AppendDimensionLog("")
+                AppendDimensionLog("[DIMV2REC][FINAL]")
+                AppendDimensionLog("DFT=" & batchResultV2Rec.DftPath)
+                AppendDimensionLog("ViewsVisited=" & batchResultV2Rec.ViewsVisited.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("ViewsUsed=" & batchResultV2Rec.ViewsUsed.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("ExteriorCreated=" & batchResultV2Rec.ExteriorCreated.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("HoleAuxCreated=" & batchResultV2Rec.HoleAuxCreated.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("Created=" & batchResultV2Rec.Created.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("Kept=" & batchResultV2Rec.Kept.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("RejectedWrongValue=" & batchResultV2Rec.RejectedWrongValue.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("RejectedComError=" & batchResultV2Rec.RejectedComError.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("RejectedNoDisplayData=" & batchResultV2Rec.RejectedNoDisplayData.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("RejectedNoKeyPoints=" & batchResultV2Rec.RejectedNoKeyPoints.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("RejectedInvalidGeometry=" & batchResultV2Rec.RejectedInvalidGeometry.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("DrivenButRelatedCountZero=" & batchResultV2Rec.DrivenButRelatedCountZero.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("AuxDrivenDimension=" & batchResultV2Rec.AuxDrivenDimension.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("Success=" & batchResultV2Rec.Success.ToString())
+
+                Dim batchLogPathV2Rec As String = SaveLogNearDft(currentDftPath, "_v2recovered.txt", ExtractLogSegment(logStartIndex), "[DIMV2REC][SAVE_LOG]")
+                If batchResultV2Rec.Success OrElse batchResultV2Rec.Kept > 0 Then
+                    lastSuccessfulDftPath = currentDftPath
+                End If
+            Next
+
+            SetProgress(100, "V2 Recovered por lote terminado")
+            OpenProcessedDraft(lastSuccessfulDftPath, AddressOf AppendDimensionLog)
+            EndProgressOperation()
+            Return
+        End If
+
+        Dim dftPath As String = PrepareDimensionDftForSession(ResolveDimensioningDftPath(), AddressOf AppendDimensionLog)
+
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then
+            AppendDimensionLog("[DIMV2REC][WARN] Selecciona un DFT válido para acotar.")
+            Return
+        End If
+
+        AppendDimensionLog("[DIMV2REC][START] " & dftPath)
+        Dim logger As New AppLogger(AddressOf AppendDimensionLog)
+        Dim engine As New AutoDimEngineV2Recovered(logger)
+        Dim result As AutoDimV2RecoveredResult = engine.AutoDimensionDraft(dftPath, openSolidEdgeVisible:=True)
+
+        AppendDimensionLog("")
+        AppendDimensionLog("[DIMV2REC][FINAL]")
+        AppendDimensionLog("DFT=" & result.DftPath)
+        AppendDimensionLog("ViewsVisited=" & result.ViewsVisited.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("ViewsUsed=" & result.ViewsUsed.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("ExteriorCreated=" & result.ExteriorCreated.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("HoleAuxCreated=" & result.HoleAuxCreated.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Created=" & result.Created.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Kept=" & result.Kept.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("RejectedWrongValue=" & result.RejectedWrongValue.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("RejectedComError=" & result.RejectedComError.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("RejectedNoDisplayData=" & result.RejectedNoDisplayData.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("RejectedNoKeyPoints=" & result.RejectedNoKeyPoints.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("RejectedInvalidGeometry=" & result.RejectedInvalidGeometry.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("DrivenButRelatedCountZero=" & result.DrivenButRelatedCountZero.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("AuxDrivenDimension=" & result.AuxDrivenDimension.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Success=" & result.Success.ToString())
+
+        Dim logPath As String = SaveLogNearDft(dftPath, "_v2recovered.txt", txtDimensionLog.Text, "[DIMV2REC][SAVE_LOG]")
+        OpenProcessedDraft(dftPath, AddressOf AppendDimensionLog)
+    End Sub
+
+    Private Sub btnRunDimCoreRecommended_Click(sender As Object, e As EventArgs) Handles btnRunDimCoreRecommended.Click
+        txtDimensionLog.Clear()
+        BeginMasterOutputSession("dimcore", AddressOf AppendDimensionLog)
+
+        Dim dftPaths = GetSelectedDimensionDftPathsOrWarn("DIMCORE_UI", "acotar")
+        If dftPaths.Count > 0 Then
+            AppendDimensionBatchHeader("DIMCORE_UI", dftPaths)
+            ResetProgress()
+            BeginProgressOperation(dftPaths.Count)
+
+            Dim lastSuccessfulDftPath As String = String.Empty
+            For index As Integer = 0 To dftPaths.Count - 1
+                Dim currentDftPath = PrepareDimensionDftForSession(dftPaths(index), AddressOf AppendDimensionLog)
+                Dim logStartIndex As Integer = txtDimensionLog.TextLength
+
+                BeginProgressItem(index + 1, dftPaths.Count, currentDftPath, logStart:=False)
+                SetProgress(15, "Acotando DFT con DimCore recomendado")
+                AppendDimensionLog("[DIMCORE_UI][START] " & currentDftPath)
+                Dim batchLoggerDimCore As New AppLogger(AddressOf AppendDimensionLog)
+
+                Try
+                    Dim batchEngineDimCore As New DimCoreRecommendedEngine(batchLoggerDimCore)
+                    Dim batchResultDimCore As DimCoreResult = batchEngineDimCore.Run(currentDftPath)
+
+                    AppendDimensionLog("")
+                    AppendDimensionLog("[DIMCORE_UI][SUMMARY]")
+                    AppendDimensionLog("DFT=" & currentDftPath)
+                    AppendDimensionLog("ViewsEvaluated=" & batchResultDimCore.ViewsEvaluated.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("ViewsAccepted=" & batchResultDimCore.ViewsAccepted.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("DimsTried=" & batchResultDimCore.DimsTried.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("DimsOk=" & batchResultDimCore.DimsOk.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("DimsKept=" & batchResultDimCore.DimsKept.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("DimsFail=" & batchResultDimCore.DimsFail.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("ValuesOk=" & batchResultDimCore.ValuesOk.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("PlacementsOk=" & batchResultDimCore.PlacementsOk.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("PlacementsFail=" & batchResultDimCore.PlacementsFail.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("Success=" & batchResultDimCore.Success.ToString())
+                    AppendDimensionLog("Reason=" & batchResultDimCore.Reason)
+                    If batchResultDimCore.Success OrElse batchResultDimCore.DimsKept > 0 Then
+                        lastSuccessfulDftPath = currentDftPath
+                    End If
+                Catch ex As Exception
+                    AppendDimensionLog("[DIMCORE_UI][FAIL] " & ex.Message)
+                End Try
+
+                SaveLogNearDft(currentDftPath, "_dimcore_v3.txt", ExtractLogSegment(logStartIndex), "[DIMCORE_UI][SAVE_LOG]")
+            Next
+
+            SetProgress(100, "DimCore recomendado por lote terminado")
+            OpenProcessedDraft(lastSuccessfulDftPath, AddressOf AppendDimensionLog)
+            EndProgressOperation()
+            Return
+        End If
+
+        Dim dftPath As String = PrepareDimensionDftForSession(ResolveDimensioningDftPath(), AddressOf AppendDimensionLog)
+
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then
+            AppendDimensionLog("[DIMCORE_UI][WARN] Selecciona un DFT válido para acotar.")
+            Return
+        End If
+
+        AppendDimensionLog("[DIMCORE_UI][START] " & dftPath)
+        Dim logger As New AppLogger(AddressOf AppendDimensionLog)
+
+        Try
+            Dim engine As New DimCoreRecommendedEngine(logger)
+            Dim result As DimCoreResult = engine.Run(dftPath)
+
+            AppendDimensionLog("")
+            AppendDimensionLog("[DIMCORE_UI][SUMMARY]")
+            AppendDimensionLog("DFT=" & dftPath)
+            AppendDimensionLog("ViewsEvaluated=" & result.ViewsEvaluated.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("ViewsAccepted=" & result.ViewsAccepted.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimsTried=" & result.DimsTried.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimsOk=" & result.DimsOk.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimsKept=" & result.DimsKept.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimsFail=" & result.DimsFail.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("ValuesOk=" & result.ValuesOk.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("PlacementsOk=" & result.PlacementsOk.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("PlacementsFail=" & result.PlacementsFail.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("Success=" & result.Success.ToString())
+            AppendDimensionLog("Reason=" & result.Reason)
+        Catch ex As Exception
+            AppendDimensionLog("[DIMCORE_UI][FAIL] " & ex.Message)
+        End Try
+
+        Dim logPath As String = SaveLogNearDft(dftPath, "_dimcore_v3.txt", txtDimensionLog.Text, "[DIMCORE_UI][SAVE_LOG]")
+        OpenProcessedDraft(dftPath, AddressOf AppendDimensionLog)
+    End Sub
+
+    Private Sub btnRunDimCoreMultiWindow_Click(sender As Object, e As EventArgs) Handles btnRunDimCoreMultiWindow.Click
+        txtDimensionLog.Clear()
+        BeginMasterOutputSession("dimcore_multi", AddressOf AppendDimensionLog)
+
+        Dim dftPaths = GetSelectedDimensionDftPathsOrWarn("DIMCORE_MULTI_UI", "acotar")
+        If dftPaths.Count > 0 Then
+            AppendDimensionBatchHeader("DIMCORE_MULTI_UI", dftPaths)
+            ResetProgress()
+            BeginProgressOperation(dftPaths.Count)
+
+            Dim lastSuccessfulDftPath As String = String.Empty
+            For index As Integer = 0 To dftPaths.Count - 1
+                Dim currentDftPath = PrepareDimensionDftForSession(dftPaths(index), AddressOf AppendDimensionLog)
+                Dim logStartIndex As Integer = txtDimensionLog.TextLength
+
+                BeginProgressItem(index + 1, dftPaths.Count, currentDftPath, logStart:=False)
+                SetProgress(15, "Acotando DFT con DimCore multivista")
+                AppendDimensionLog("[DIMCORE_MULTI_UI][START] " & currentDftPath)
+                Dim batchLoggerDimCoreMulti As New AppLogger(AddressOf AppendDimensionLog)
+
+                Try
+                    Dim batchEngineDimCoreMulti As New DimCoreRecommendedEngine(batchLoggerDimCoreMulti)
+                    Dim batchResultDimCoreMulti As DimCoreResult = batchEngineDimCoreMulti.Run(currentDftPath, DimCoreMode.MultiViewTotalsOnly)
+
+                    AppendDimensionLog("")
+                    AppendDimensionLog("[DIMCORE_MULTI_UI][SUMMARY]")
+                    AppendDimensionLog("DFT=" & currentDftPath)
+                    AppendDimensionLog("ViewsEvaluated=" & batchResultDimCoreMulti.ViewsEvaluated.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("ViewsAccepted=" & batchResultDimCoreMulti.ViewsAccepted.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("ViewsSkippedIso=" & batchResultDimCoreMulti.ViewsSkippedIso.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("DimsTried=" & batchResultDimCoreMulti.DimsTried.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("DimsOk=" & batchResultDimCoreMulti.DimsOk.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("DimsKept=" & batchResultDimCoreMulti.DimsKept.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("DimsRejected=" & batchResultDimCoreMulti.DimsRejected.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("DimsFail=" & batchResultDimCoreMulti.DimsFail.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("ValuesOk=" & batchResultDimCoreMulti.ValuesOk.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("PlacementsOk=" & batchResultDimCoreMulti.PlacementsOk.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("PlacementsFail=" & batchResultDimCoreMulti.PlacementsFail.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("RefInvalid=" & batchResultDimCoreMulti.RefInvalid.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("CreationFailed=" & batchResultDimCoreMulti.CreationFailed.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("PlacementFailed=" & batchResultDimCoreMulti.PlacementFailed.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("NoSafeLane=" & batchResultDimCoreMulti.NoSafeLane.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("AddLengthKept=" & batchResultDimCoreMulti.AddLengthKept.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("AdboFallbackTried=" & batchResultDimCoreMulti.AdboFallbackTried.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("AdboFallbackKept=" & batchResultDimCoreMulti.AdboFallbackKept.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("AdboFallbackRejected=" & batchResultDimCoreMulti.AdboFallbackRejected.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("ViewsSkippedNoReference=" & batchResultDimCoreMulti.ViewsSkippedNoReference.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("ViewsSkippedFallbackFailed=" & batchResultDimCoreMulti.ViewsSkippedFallbackFailed.ToString(CultureInfo.InvariantCulture))
+                    AppendDimensionLog("Success=" & batchResultDimCoreMulti.Success.ToString())
+                    AppendDimensionLog("Reason=" & batchResultDimCoreMulti.Reason)
+                    If batchResultDimCoreMulti.Success OrElse batchResultDimCoreMulti.DimsKept > 0 Then
+                        lastSuccessfulDftPath = currentDftPath
+                    End If
+                Catch ex As Exception
+                    AppendDimensionLog("[DIMCORE_MULTI_UI][FAIL] " & ex.Message)
+                End Try
+
+                SaveLogNearDft(currentDftPath, "_dimcore_multiview_totals.txt", ExtractLogSegment(logStartIndex), "[DIMCORE_MULTI_UI][SAVE_LOG]")
+            Next
+
+            SetProgress(100, "DimCore multivista por lote terminado")
+            OpenProcessedDraft(lastSuccessfulDftPath, AddressOf AppendDimensionLog)
+            EndProgressOperation()
+            Return
+        End If
+
+        Dim dftPath As String = PrepareDimensionDftForSession(ResolveDimensioningDftPath(), AddressOf AppendDimensionLog)
+
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then
+            AppendDimensionLog("[DIMCORE_MULTI_UI][WARN] Selecciona un DFT válido para acotar.")
+            Return
+        End If
+
+        AppendDimensionLog("[DIMCORE_MULTI_UI][START] " & dftPath)
+        Dim logger As New AppLogger(AddressOf AppendDimensionLog)
+
+        Try
+            Dim engine As New DimCoreRecommendedEngine(logger)
+            Dim result As DimCoreResult = engine.Run(dftPath, DimCoreMode.MultiViewTotalsOnly)
+
+            AppendDimensionLog("")
+            AppendDimensionLog("[DIMCORE_MULTI_UI][SUMMARY]")
+            AppendDimensionLog("DFT=" & dftPath)
+            AppendDimensionLog("ViewsEvaluated=" & result.ViewsEvaluated.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("ViewsAccepted=" & result.ViewsAccepted.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("ViewsSkippedIso=" & result.ViewsSkippedIso.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimsTried=" & result.DimsTried.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimsOk=" & result.DimsOk.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimsKept=" & result.DimsKept.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimsRejected=" & result.DimsRejected.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimsFail=" & result.DimsFail.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("ValuesOk=" & result.ValuesOk.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("PlacementsOk=" & result.PlacementsOk.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("PlacementsFail=" & result.PlacementsFail.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("RefInvalid=" & result.RefInvalid.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("CreationFailed=" & result.CreationFailed.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("PlacementFailed=" & result.PlacementFailed.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("NoSafeLane=" & result.NoSafeLane.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("AddLengthKept=" & result.AddLengthKept.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("AdboFallbackTried=" & result.AdboFallbackTried.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("AdboFallbackKept=" & result.AdboFallbackKept.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("AdboFallbackRejected=" & result.AdboFallbackRejected.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("ViewsSkippedNoReference=" & result.ViewsSkippedNoReference.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("ViewsSkippedFallbackFailed=" & result.ViewsSkippedFallbackFailed.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("Success=" & result.Success.ToString())
+            AppendDimensionLog("Reason=" & result.Reason)
+        Catch ex As Exception
+            AppendDimensionLog("[DIMCORE_MULTI_UI][FAIL] " & ex.Message)
+        End Try
+
+        Dim logPath As String = SaveLogNearDft(dftPath, "_dimcore_multiview_totals.txt", txtDimensionLog.Text, "[DIMCORE_MULTI_UI][SAVE_LOG]")
+        OpenProcessedDraft(dftPath, AddressOf AppendDimensionLog)
+    End Sub
+
+    Private Sub btnRunDimPatternRecommended_Click(sender As Object, e As EventArgs) Handles btnRunDimPatternRecommended.Click
+        txtDimensionLog.Clear()
+        BeginMasterOutputSession("dimpattern", AddressOf AppendDimensionLog)
+
+        Dim dftPaths = GetSelectedDimensionDftPathsOrWarn("DIMPATTERN_UI", "acotar")
+        If dftPaths.Count > 0 Then
+            AppendDimensionBatchHeader("DIMPATTERN_UI", dftPaths)
+            ResetProgress()
+            BeginProgressOperation(dftPaths.Count)
+
+            Dim lastSuccessfulDftPath As String = String.Empty
+            For index As Integer = 0 To dftPaths.Count - 1
+                Dim currentDftPath = PrepareDimensionDftForSession(dftPaths(index), AddressOf AppendDimensionLog)
+                Dim logStartIndex As Integer = txtDimensionLog.TextLength
+                Dim batchPatternLogger As New AppLogger(AddressOf AppendDimensionLog)
+                Dim batchPatternResult As DimPatternResult = Nothing
+                Dim batchSuccessFinal As Boolean = False
+
+                BeginProgressItem(index + 1, dftPaths.Count, currentDftPath, logStart:=False)
+                SetProgress(10, "Acotando DFT recomendado")
+                AppendDimensionLog("[DIMPATTERN_UI][START] " & currentDftPath)
+
+                Try
+                    AppendDimensionLog("[DIMPATTERN_UI][STEP] DimPattern V3 recomendado")
+                    SetProgress(35, "Ejecutando DimPattern V3 recomendado")
+                    Dim patternEngine As New DimPatternRecommendedEngine(batchPatternLogger)
+                    batchPatternResult = patternEngine.Run(currentDftPath, DimPatternMode.ApplyPatternCurrentView)
+
+                    SetProgress(80, "Preparando resumen de acotacion")
+                    SaveLogNearDft(currentDftPath,
+                                   "_dimpattern_v3.txt",
+                                   String.Join(Environment.NewLine, batchPatternLogger.Messages),
+                                   "[DIMPATTERN_UI][SAVE_DIMPATTERN_LOG]")
+
+                    AppendDimensionLog("")
+                    AppendDimensionLog("[DIMPATTERN_UI][SUMMARY]")
+                    AppendDimensionLog("DFT=" & currentDftPath)
+                    AppendDimensionLog("DimPatternSuccess=" & If(batchPatternResult Is Nothing, "False", batchPatternResult.Success.ToString()))
+                    AppendDimensionLog("DimPatternReason=" & If(batchPatternResult Is Nothing, "not_run", batchPatternResult.Reason))
+                    AppendDimensionLog("ChainXOk=" & If(batchPatternResult Is Nothing, "0", batchPatternResult.ChainOk.ToString(CultureInfo.InvariantCulture)))
+                    AppendDimensionLog("ChainYOk=" & If(batchPatternResult Is Nothing, "0", batchPatternResult.ChainYOk.ToString(CultureInfo.InvariantCulture)))
+                    AppendDimensionLog("AxisOk=" & If(batchPatternResult Is Nothing, "False", batchPatternResult.AxisOk.ToString()))
+                    AppendDimensionLog("NoteOk=" & If(batchPatternResult Is Nothing, "False", batchPatternResult.NoteOk.ToString()))
+                    AppendDimensionLog("DiameterOk=" & If(batchPatternResult Is Nothing, "0", batchPatternResult.DiameterOk.ToString(CultureInfo.InvariantCulture)))
+                    AppendDimensionLog("NotesOk=" & If(batchPatternResult Is Nothing, "0", batchPatternResult.NotesOk.ToString(CultureInfo.InvariantCulture)))
+                    AppendDimensionLog("PatternTotalsSkippedByLegacyDimCorePolicy=" & If(batchPatternResult Is Nothing, "0", batchPatternResult.PatternTotalsSkippedByDimCore.ToString(CultureInfo.InvariantCulture)))
+                    AppendDimensionLog("PatternTotalsDeletedByLegacyDimCorePolicy=" & If(batchPatternResult Is Nothing, "0", batchPatternResult.PatternTotalsDeletedByDimCore.ToString(CultureInfo.InvariantCulture)))
+                    AppendDimensionLog("PostDuplicatesDeleted=" & If(batchPatternResult Is Nothing, "0", batchPatternResult.PostDuplicatesDeleted.ToString(CultureInfo.InvariantCulture)))
+                    AppendDimensionLog("FailedCount=" & If(batchPatternResult Is Nothing, "0", batchPatternResult.FailedCount.ToString(CultureInfo.InvariantCulture)))
+                    If batchPatternResult IsNot Nothing AndAlso batchPatternResult.Plan IsNot Nothing Then
+                        AppendDimensionLog("PrimaryPatternView=" & batchPatternResult.Plan.ViewName)
+                        AppendDimensionLog("PatternType=" & batchPatternResult.Plan.PatternType.ToString())
+                        AppendDimensionLog("Holes=" & batchPatternResult.Plan.HoleCount.ToString(CultureInfo.InvariantCulture))
+                        AppendDimensionLog("Rows=" & batchPatternResult.Plan.Rows.Count.ToString(CultureInfo.InvariantCulture))
+                        AppendDimensionLog("Columns=" & batchPatternResult.Plan.Columns.Count.ToString(CultureInfo.InvariantCulture))
+                        AppendDimensionLog("DiameterGroups=" & batchPatternResult.Plan.DiameterGroups.Count.ToString(CultureInfo.InvariantCulture))
+                        AppendDimensionLog("SymmetryMode=" & batchPatternResult.Plan.Symmetry.Mode.ToString())
+                        AppendDimensionLog("PlannedChainX=" & batchPatternResult.Plan.ChainDimensionCount.ToString(CultureInfo.InvariantCulture))
+                        AppendDimensionLog("PlannedChainY=" & batchPatternResult.Plan.YDimensionCount.ToString(CultureInfo.InvariantCulture))
+                        AppendDimensionLog("PlannedAnnotations=" & batchPatternResult.Plan.PlannedAnnotations.Count.ToString(CultureInfo.InvariantCulture))
+                    End If
+
+                    batchSuccessFinal = batchPatternResult IsNot Nothing AndAlso batchPatternResult.Success
+                    AppendDimensionLog("SuccessFinal=" & batchSuccessFinal.ToString())
+                    If Not String.IsNullOrWhiteSpace(currentDftPath) Then
+                        lastSuccessfulDftPath = currentDftPath
+                    End If
+                Catch ex As Exception
+                    AppendDimensionLog("[DIMPATTERN_UI][FAIL] " & ex.Message)
+                End Try
+
+                SetProgress(90, "Guardando log de acotacion")
+                SaveLogNearDft(currentDftPath, "_dimpattern_recommended.txt", ExtractLogSegment(logStartIndex), "[DIMPATTERN_UI][SAVE_LOG]")
+                SetProgress(100, If(batchSuccessFinal, "Acotacion terminada", "Acotacion terminada con errores"))
+            Next
+
+            OpenProcessedDraft(lastSuccessfulDftPath, AddressOf AppendDimensionLog)
+            EndProgressOperation()
+            Return
+        End If
+
+        Dim dftPath As String = PrepareDimensionDftForSession(ResolveDimensioningDftPath(), AddressOf AppendDimensionLog)
+
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then
+            AppendDimensionLog("[DIMPATTERN_UI][WARN] Selecciona un DFT válido para acotar.")
+            Return
+        End If
+
+        AppendDimensionLog("[DIMPATTERN_UI][START] " & dftPath)
+        Dim patternLogger As New AppLogger(AddressOf AppendDimensionLog)
+        Dim patternResult As DimPatternResult = Nothing
+        Dim successFinal As Boolean = False
+
+        ResetProgress()
+        BeginProgressOperation(1)
+        BeginProgressItem(1, 1, dftPath, logStart:=False)
+        SetProgress(10, "Acotando DFT recomendado")
+
+        Try
+            AppendDimensionLog("[DIMPATTERN_UI][STEP] DimPattern V3 recomendado")
+            SetProgress(35, "Ejecutando DimPattern V3 recomendado")
+            Dim patternEngine As New DimPatternRecommendedEngine(patternLogger)
+            patternResult = patternEngine.Run(dftPath, DimPatternMode.ApplyPatternCurrentView)
+
+            SetProgress(80, "Preparando resumen de acotación")
+            SaveLogNearDft(dftPath,
+                           "_dimpattern_v3.txt",
+                           String.Join(Environment.NewLine, patternLogger.Messages),
+                           "[DIMPATTERN_UI][SAVE_DIMPATTERN_LOG]")
+
+            AppendDimensionLog("")
+            AppendDimensionLog("[DIMPATTERN_UI][SUMMARY]")
+            AppendDimensionLog("DFT=" & dftPath)
+            AppendDimensionLog("DimPatternSuccess=" & If(patternResult Is Nothing, "False", patternResult.Success.ToString()))
+            AppendDimensionLog("DimPatternReason=" & If(patternResult Is Nothing, "not_run", patternResult.Reason))
+            AppendDimensionLog("ChainXOk=" & If(patternResult Is Nothing, "0", patternResult.ChainOk.ToString(CultureInfo.InvariantCulture)))
+            AppendDimensionLog("ChainYOk=" & If(patternResult Is Nothing, "0", patternResult.ChainYOk.ToString(CultureInfo.InvariantCulture)))
+            AppendDimensionLog("AxisOk=" & If(patternResult Is Nothing, "False", patternResult.AxisOk.ToString()))
+            AppendDimensionLog("NoteOk=" & If(patternResult Is Nothing, "False", patternResult.NoteOk.ToString()))
+            AppendDimensionLog("DiameterOk=" & If(patternResult Is Nothing, "0", patternResult.DiameterOk.ToString(CultureInfo.InvariantCulture)))
+            AppendDimensionLog("NotesOk=" & If(patternResult Is Nothing, "0", patternResult.NotesOk.ToString(CultureInfo.InvariantCulture)))
+            AppendDimensionLog("PatternTotalsSkippedByLegacyDimCorePolicy=" & If(patternResult Is Nothing, "0", patternResult.PatternTotalsSkippedByDimCore.ToString(CultureInfo.InvariantCulture)))
+            AppendDimensionLog("PatternTotalsDeletedByLegacyDimCorePolicy=" & If(patternResult Is Nothing, "0", patternResult.PatternTotalsDeletedByDimCore.ToString(CultureInfo.InvariantCulture)))
+            AppendDimensionLog("PostDuplicatesDeleted=" & If(patternResult Is Nothing, "0", patternResult.PostDuplicatesDeleted.ToString(CultureInfo.InvariantCulture)))
+            AppendDimensionLog("FailedCount=" & If(patternResult Is Nothing, "0", patternResult.FailedCount.ToString(CultureInfo.InvariantCulture)))
+            If patternResult IsNot Nothing AndAlso patternResult.Plan IsNot Nothing Then
+                AppendDimensionLog("PrimaryPatternView=" & patternResult.Plan.ViewName)
+                AppendDimensionLog("PatternType=" & patternResult.Plan.PatternType.ToString())
+                AppendDimensionLog("Holes=" & patternResult.Plan.HoleCount.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("Rows=" & patternResult.Plan.Rows.Count.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("Columns=" & patternResult.Plan.Columns.Count.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("DiameterGroups=" & patternResult.Plan.DiameterGroups.Count.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("SymmetryMode=" & patternResult.Plan.Symmetry.Mode.ToString())
+                AppendDimensionLog("PlannedChainX=" & patternResult.Plan.ChainDimensionCount.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("PlannedChainY=" & patternResult.Plan.YDimensionCount.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("PlannedAnnotations=" & patternResult.Plan.PlannedAnnotations.Count.ToString(CultureInfo.InvariantCulture))
+            End If
+
+            successFinal = patternResult IsNot Nothing AndAlso patternResult.Success
+            AppendDimensionLog("SuccessFinal=" & successFinal.ToString())
+        Catch ex As Exception
+            AppendDimensionLog("[DIMPATTERN_UI][FAIL] " & ex.Message)
+        End Try
+
+        SetProgress(90, "Guardando log de acotación")
+        Dim logPath As String = SaveLogNearDft(dftPath, "_dimpattern_recommended.txt", txtDimensionLog.Text, "[DIMPATTERN_UI][SAVE_LOG]")
+        OpenProcessedDraft(dftPath, AddressOf AppendDimensionLog)
+        SetProgress(100, If(successFinal, "Acotación terminada", "Acotación terminada con errores"))
+        EndProgressOperation()
+    End Sub
+
+    Private Async Sub btnDeleteDraftDimensions_Click(sender As Object, e As EventArgs)
+        txtDimensionLog.Clear()
+        BeginMasterOutputSession("dim_delete", AddressOf AppendDimensionLog)
+
+        Dim dftPaths = GetSelectedDimensionDftPathsOrWarn("DIM_DELETE", "borrar cotas")
+        If dftPaths.Count = 0 Then
+            Dim singlePath As String = PrepareDimensionDftForSession(ResolveDimensioningDftPath(), AddressOf AppendDimensionLog)
+            If String.IsNullOrWhiteSpace(singlePath) OrElse Not File.Exists(singlePath) Then
+                Return
+            End If
+            dftPaths = New List(Of String) From {singlePath}
+        Else
+            AppendDimensionBatchHeader("DIM_DELETE", dftPaths)
+            Dim preparedPaths As New List(Of String)(dftPaths.Count)
+            For Each dftPath In dftPaths
+                preparedPaths.Add(PrepareDimensionDftForSession(dftPath, AddressOf AppendDimensionLog))
+            Next
+            dftPaths = preparedPaths
+        End If
+
+        If Not ConfirmDeleteDimensions(dftPaths) Then
+            AppendDimensionLog("[DIM_DELETE][CANCEL] Operación cancelada por usuario.")
+            Return
+        End If
+
+        SetCleanDimensioningButtonsEnabled(False)
+        ResetProgress()
+        BeginProgressOperation(dftPaths.Count)
+
+        Dim lastSuccessfulDftPath As String = String.Empty
+        Dim successCount As Integer = 0
+
+        Try
+            For index As Integer = 0 To dftPaths.Count - 1
+                Dim currentDftPath As String = dftPaths(index)
+                Dim logStartIndex As Integer = txtDimensionLog.TextLength
+
+                BeginProgressItem(index + 1, dftPaths.Count, currentDftPath, logStart:=False)
+                SetProgress(15, "Abriendo DFT para borrar cotas")
+                AppendDimensionLog("[DIM_DELETE][START] " & currentDftPath)
+
+                Dim deleteResult As DraftDimensionDeletionResult =
+                    Await StaComInvoker.Run(Function() DeleteAllDimensionsFromDraft(currentDftPath)).ConfigureAwait(True)
+
+                AppendDimensionLog("")
+                AppendDimensionLog("[DIM_DELETE][SUMMARY]")
+                AppendDimensionLog("DFT=" & currentDftPath)
+                AppendDimensionLog("SheetsVisited=" & deleteResult.SheetsVisited.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("DimensionsFound=" & deleteResult.DimensionsFound.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("DimensionsDeleted=" & deleteResult.DimensionsDeleted.ToString(CultureInfo.InvariantCulture))
+                AppendDimensionLog("Success=" & deleteResult.Success.ToString())
+                If deleteResult.Errors.Count > 0 Then
+                    For Each errorMessage As String In deleteResult.Errors
+                        AppendDimensionLog("Error=" & errorMessage)
+                    Next
+                End If
+
+                Dim logSegment As String = txtDimensionLog.Text.Substring(Math.Max(0, Math.Min(logStartIndex, txtDimensionLog.TextLength)))
+                SaveLogNearDft(currentDftPath, "_delete_dimensions.txt", logSegment, "[DIM_DELETE][SAVE_LOG]")
+
+                If deleteResult.Success Then
+                    successCount += 1
+                    lastSuccessfulDftPath = currentDftPath
+                End If
+            Next
+
+            AppendDimensionLog("")
+            AppendDimensionLog(String.Format(CultureInfo.InvariantCulture, "[DIM_DELETE][BATCH][SUMMARY] OK={0} TOTAL={1}", successCount, dftPaths.Count))
+            OpenProcessedDraft(lastSuccessfulDftPath, AddressOf AppendDimensionLog)
+            SetProgress(100, If(successCount = dftPaths.Count, "Borrado de cotas terminado", "Borrado de cotas con incidencias"))
+        Catch ex As Exception
+            AppendDimensionLog("[DIM_DELETE][FAIL] " & ex.Message)
+            SetProgress(100, "Borrado de cotas con error")
+            MessageBox.Show(Me, ex.Message, "Borrar cotas", MessageBoxButtons.OK, MessageBoxIcon.Error)
+        Finally
+            EndProgressOperation()
+            SetCleanDimensioningButtonsEnabled(True)
+        End Try
+    End Sub
+
+    Private Async Sub btnPassDimensionsToBlue_Click(sender As Object, e As EventArgs)
+        txtDimensionLog.Clear()
+        BeginMasterOutputSession("dim_blue", AddressOf AppendDimensionLog)
+
+        Dim dftPath As String = ResolveDirectDimensioningDftPath()
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then
+            AppendDimensionLog("[DIM_BLUE][WARN] Selecciona un DFT valido en ""DFT a acotar"".")
+            Return
+        End If
+
+        SetCleanDimensioningButtonsEnabled(False)
+        ResetProgress()
+        BeginProgressOperation(1)
+
+        Try
+            Dim logStartIndex As Integer = txtDimensionLog.TextLength
+            BeginProgressItem(1, 1, dftPath, logStart:=False)
+            SetProgress(15, "Abriendo DFT y pasando cotas a azul")
+            AppendDimensionLog("[DIM_BLUE][START] " & dftPath)
+
+            Dim colorResult As DraftDimensionBlueColorResult =
+                Await StaComInvoker.Run(Function() ApplyBlueColorToAllDimensionsInDraft(dftPath)).ConfigureAwait(True)
+
+            AppendDimensionLog("")
+            AppendDimensionLog("[DIM_BLUE][SUMMARY]")
+            AppendDimensionLog("DFT=" & dftPath)
+            AppendDimensionLog("SheetsVisited=" & colorResult.SheetsVisited.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimensionsFound=" & colorResult.DimensionsFound.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimensionsColored=" & colorResult.DimensionsColored.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimensionsSelected=" & colorResult.DimensionsSelected.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimensionsFailed=" & colorResult.DimensionsFailed.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("Success=" & colorResult.Success.ToString())
+            If colorResult.Errors.Count > 0 Then
+                For Each errorMessage As String In colorResult.Errors
+                    AppendDimensionLog("Error=" & errorMessage)
+                Next
+            End If
+
+            Dim logSegment As String = txtDimensionLog.Text.Substring(Math.Max(0, Math.Min(logStartIndex, txtDimensionLog.TextLength)))
+            SaveLogNearDft(dftPath, "_dimensions_blue.txt", logSegment, "[DIM_BLUE][SAVE_LOG]")
+
+            If colorResult.Success Then
+                OpenProcessedDraft(dftPath, AddressOf AppendDimensionLog)
+            End If
+
+            SetProgress(100, If(colorResult.Success, "Cotas pasadas a azul", "Pasar cotas a azul con incidencias"))
+        Catch ex As Exception
+            AppendDimensionLog("[DIM_BLUE][FAIL] " & ex.Message)
+            SetProgress(100, "Pasar cotas a azul con error")
+            MessageBox.Show(Me, ex.Message, "Pasar cotas a Azul", MessageBoxButtons.OK, MessageBoxIcon.Error)
+        Finally
+            EndProgressOperation()
+            SetCleanDimensioningButtonsEnabled(True)
+        End Try
+    End Sub
+
+    Private Async Sub btnInsertAutomaticAxes_Click(sender As Object, e As EventArgs)
+        txtDimensionLog.Clear()
+        BeginMasterOutputSession("ejes_dft", AddressOf AppendDimensionLog)
+
+        Dim dftPath As String = ResolveDirectDimensioningDftPath()
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then
+            AppendDimensionLog("[EJES_DFT][WARN] Selecciona un DFT valido en ""DFT a acotar"".")
+            Return
+        End If
+
+        dftPath = PrepareDimensionDftForSession(dftPath, AddressOf AppendDimensionLog)
+
+        SetCleanDimensioningButtonsEnabled(False)
+        ResetProgress()
+        BeginProgressOperation(1)
+
+        Try
+            Dim logStartIndex As Integer = txtDimensionLog.TextLength
+            BeginProgressItem(1, 1, dftPath, logStart:=False)
+            SetProgress(15, "Insertando ejes automáticos en DFT")
+            AppendDimensionLog("[EJES_DFT][START] insertar ejes automáticos en DFT")
+            AppendDimensionLog("[EJES_DFT][DFT] " & dftPath)
+
+            Dim settings As New DftAutomaticAxesSettings With {
+                .Mode = "apply",
+                .CreateCenterMarks = True,
+                .CreateCenterLines = False,
+                .CreateAxialCenterLines = True,
+                .ExcludeIsometric = True
+            }
+
+            Dim axesResult As DftAutomaticAxesResult =
+                Await StaComInvoker.Run(Function()
+                                            Dim engine As New DftAutomaticAxesEngine(AddressOf AppendDimensionLog)
+                                            Return engine.Run(dftPath, settings)
+                                        End Function).ConfigureAwait(True)
+
+            AppendDimensionLog("")
+            AppendDimensionLog("[EJES_DFT][SUMMARY]")
+            AppendDimensionLog("DFT=" & dftPath)
+            AppendDimensionLog("LogPath=" & axesResult.LogPath)
+            AppendDimensionLog("Success=" & axesResult.Success.ToString())
+            For Each pair In axesResult.Summary
+                AppendDimensionLog(pair.Key & "=" & pair.Value.ToString(CultureInfo.InvariantCulture))
+            Next
+            If axesResult.PendingSdk.Count > 0 Then
+                For Each pending In axesResult.PendingSdk
+                    AppendDimensionLog("PENDIENTE_SDK=" & pending)
+                Next
+            End If
+            If axesResult.ComErrors.Count > 0 Then
+                For Each comError In axesResult.ComErrors
+                    AppendDimensionLog("COM_ERROR=" & comError)
+                Next
+            End If
+
+            If axesResult.Success Then
+                OpenProcessedDraft(dftPath, AddressOf AppendDimensionLog)
+            End If
+
+            SetProgress(100, If(axesResult.Success, "Ejes automáticos terminados", "Ejes automáticos con incidencias"))
+        Catch ex As Exception
+            AppendDimensionLog("[EJES_DFT][FAIL] " & ex.Message)
+            SetProgress(100, "Ejes automáticos con error")
+            MessageBox.Show(Me, ex.Message, "Insertar ejes automáticos en DFT", MessageBoxButtons.OK, MessageBoxIcon.Error)
+        Finally
+            EndProgressOperation()
+            SetCleanDimensioningButtonsEnabled(True)
+        End Try
+    End Sub
+
+    Private Function ConfirmDeleteDimensions(dftPaths As IList(Of String)) As Boolean
+        If dftPaths Is Nothing OrElse dftPaths.Count = 0 Then Return False
+
+        Dim message As New StringBuilder()
+        If dftPaths.Count = 1 Then
+            message.AppendLine("Se van a borrar las cotas de todas las hojas del DFT:")
+            message.AppendLine(dftPaths(0))
+        Else
+            message.AppendLine(String.Format(CultureInfo.InvariantCulture,
+                                             "Se van a borrar las cotas de todas las hojas de {0} DFT:",
+                                             dftPaths.Count))
+            Dim previewCount As Integer = Math.Min(dftPaths.Count, 8)
+            For i As Integer = 0 To previewCount - 1
+                message.AppendLine(" - " & dftPaths(i))
+            Next
+            If dftPaths.Count > previewCount Then
+                message.AppendLine(String.Format(CultureInfo.InvariantCulture,
+                                                 " ... y {0} más",
+                                                 dftPaths.Count - previewCount))
+            End If
+        End If
+        message.AppendLine()
+        message.Append("¿Deseas continuar?")
+
+        Return MessageBox.Show(Me,
+                               message.ToString(),
+                               "Borrar cotas",
+                               MessageBoxButtons.YesNo,
+                               MessageBoxIcon.Warning,
+                               MessageBoxDefaultButton.Button2) = DialogResult.Yes
+    End Function
+
+    Private Function RunSdkDimensionMethodLabSuite() As SdkDimensionMethodSuiteResult
+        Dim dftPaths = GetSelectedDimensionDftPaths()
+        If dftPaths.Count = 0 Then
+            Throw New InvalidOperationException("Selecciona al menos un DFT valido antes de lanzar el laboratorio SDK.")
+        End If
+
+        Dim preparedPaths As New List(Of String)(dftPaths.Count)
+        For Each dftPath In dftPaths
+            preparedPaths.Add(PrepareDimensionDftForSession(dftPath, AddressOf AppendDimensionLog))
+        Next
+
+        Dim logger As New AppLogger(AddressOf AppendDimensionLog)
+        Dim runner As New SdkDimensionMethodTestRunner(logger)
+        Return runner.RunConfiguredSuite(preparedPaths)
+    End Function
+
+    Private Function RunIntersectionGeometryStudySuite() As IntersectionStudySuiteResult
+        Dim dftPaths = GetSelectedDimensionDftPaths()
+        If dftPaths.Count = 0 Then
+            Throw New InvalidOperationException("Selecciona al menos un DFT valido antes de lanzar el estudio de intersecciones.")
+        End If
+
+        Dim preparedPaths As New List(Of String)(dftPaths.Count)
+        For Each dftPath In dftPaths
+            preparedPaths.Add(PrepareDimensionDftForSession(dftPath, AddressOf AppendDimensionLog))
+        Next
+
+        Dim logger As New AppLogger(AddressOf AppendDimensionLog)
+        Dim runner As New DrawingViewIntersectionStudyRunner(logger)
+        Return runner.RunConfiguredStudy(preparedPaths)
+    End Function
+
+    Private Function RunPhase1DimensionMatrixSuite() As Phase1DimensionMatrixRunResult
+        Dim dftPaths = GetSelectedDimensionDftPaths()
+        If dftPaths.Count = 0 Then
+            Throw New InvalidOperationException("Selecciona al menos un DFT valido antes de ejecutar Matriz Fase 1.")
+        End If
+
+        Dim suite As New Phase1DimensionMatrixRunResult()
+        Dim logger As New AppLogger(AddressOf AppendDimensionLog)
+        logger.Log("[PHASE1][START] Suite iniciada en hilo STA.")
+
+        For Each dftPath In dftPaths
+            logger.Log("[PHASE1][START] Origen=" & dftPath)
+            Dim workPath As String = FileBackupBeforeModifyService.PrepareFileForModification(
+                dftPath,
+                Sub(message) logger.Log(message))
+            logger.Log("[PHASE1][START] Trabajo in situ=" & workPath)
+
+            Dim docResult = RunPhase1WithDraft(workPath,
+                Function(draft)
+                    logger.Log("[PHASE1][START] Motor Matriz Fase 1...")
+                    Dim engine As New Phase1DimensionMatrixEngine(logger)
+                    Dim result = engine.Run(draft, workPath)
+                    result.DftOriginal = dftPath
+                    result.SequenceNumber = -1
+                    result.OutputFolder = MasterOutputPathService.GetSessionFolder()
+                    result.ReportPath = Phase1DimensionMatrixReportWriter.WriteDocumentReport(result)
+                    Return result
+                End Function,
+                Sub(message) logger.Log(message))
+            suite.Documents.Add(docResult)
+        Next
+
+        suite.Success = suite.Documents.All(Function(d) d.Processed)
+        Return suite
+    End Function
+
+    Private Function RunPhase1WithDraft(dftPath As String,
+                                        work As Func(Of DraftDocument, Phase1DimensionDocumentResult),
+                                        Optional log As Action(Of String) = Nothing) As Phase1DimensionDocumentResult
+        If work Is Nothing Then Throw New ArgumentNullException(NameOf(work))
+
+        Dim writeLog As Action(Of String) =
+            Sub(message)
+                If log Is Nothing OrElse String.IsNullOrWhiteSpace(message) Then Return
+                Try
+                    log(message)
+                Catch
+                End Try
+            End Sub
+
+        Dim app As Object = Nothing
+        Dim draftObj As Object = Nothing
+        Dim createdApp As Boolean = False
+        Dim draft As DraftDocument = Nothing
+
+        Try
+            writeLog("[PHASE1][SE] Preparando DraftDocument...")
+            If Not SolidEdgeDraftOpener.TryAcquireDraftDocument(
+                dftPath, app, draftObj, createdApp, writeLog, activate:=True, visible:=True, allowFileNameMatch:=False) Then
+                Throw New InvalidOperationException("No se pudo abrir el DFT en Solid Edge: " & dftPath)
+            End If
+
+            draft = TryCast(draftObj, DraftDocument)
+            If draft Is Nothing Then Throw New InvalidCastException("El documento seleccionado no es DraftDocument.")
+            writeLog("[PHASE1][SE] DraftDocument listo.")
+            Return work(draft)
+        Finally
+            Try
+                If draft IsNot Nothing Then draft.Activate()
+            Catch
+            End Try
+            Try
+                If createdApp AndAlso app IsNot Nothing Then CallByName(app, "Quit", CallType.Method)
+            Catch
+            End Try
+            Try
+                OleMessageFilter.Revoke()
+            Catch
+            End Try
+        End Try
+    End Function
+
+    Private Function ConfirmPostViewsPipeline(dftPath As String) As Boolean
+        Dim fileLabel As String = If(String.IsNullOrWhiteSpace(dftPath), "(sin ruta)", Path.GetFileName(dftPath))
+        Dim message As String =
+            "Vistas creadas correctamente en:" & Environment.NewLine &
+            fileLabel & Environment.NewLine & Environment.NewLine &
+            "¿Continuar con el proceso completo?" & Environment.NewLine &
+            "  • Acotación (Matriz Fase 1)" & Environment.NewLine &
+            "  • Cajetín (datos de proyecto)" & Environment.NewLine & Environment.NewLine &
+            "La PART LIST del plano no se modificará (usa «Aplicar cajetín y PART LIST» para cambiarla)."
+
+        Return MessageBox.Show(Me, message, "Continuar después de vistas", MessageBoxButtons.YesNo, MessageBoxIcon.Question) = DialogResult.Yes
+    End Function
+
+    ''' <summary>Tras vistas: Fase 1 + cajetín/datos proyecto. La PART LIST del DFT no se toca salvo aplicación explícita.</summary>
+    Private Function TryRunPostViewsPipeline(dftPath As String,
+                                           modelPath As String,
+                                           log As Action(Of String),
+                                           Optional batchMode As Boolean = False) As Boolean
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then Return False
+        Dim writeLog As Action(Of String) = If(log, AddressOf AppendLog)
+
+        If Not batchMode AndAlso Not ConfirmPostViewsPipeline(dftPath) Then
+            writeLog("[POST_VIEWS][SKIP] Usuario eligió no continuar con acotación y metadatos.")
+            Return False
+        End If
+
+        If batchMode Then
+            writeLog("[POST_VIEWS][BATCH] Continuación automática (sin diálogo) para " & Path.GetFileName(dftPath))
+        End If
+
+        writeLog("[POST_VIEWS][START] Pipeline: vistas OK → Fase 1 + cajetín (PART LIST sin tocar)")
+        writeLog("[POST_VIEWS][DFT] " & dftPath)
+
+        SetSelectedDimensionDftPaths(New String() {dftPath})
+        SyncMetadataDftPathFromWorkspace(dftPath)
+        If Not String.IsNullOrWhiteSpace(modelPath) AndAlso File.Exists(modelPath) Then
+            PrepareMetadataForBatchPiece(modelPath, dftPath)
+        End If
+
+        Dim workingPath As String = PrepareDimensionDftForSession(dftPath, writeLog)
+        Dim metadataInput As DrawingMetadataInput = BuildCajetinMetadataFromUi()
+        Dim projectSnapshot = GetProjectDataSnapshotFromUi()
+        writeLog("[POST_VIEWS][PROJECT] pedido=" & projectSnapshot.Pedido &
+                 " proyecto=" & projectSnapshot.Proyecto &
+                 " autor=" & projectSnapshot.Autor)
+        Dim fallbackModelPath As String = modelPath
+        If String.IsNullOrWhiteSpace(fallbackModelPath) OrElse Not File.Exists(fallbackModelPath) Then
+            fallbackModelPath = GetPreferredMetadataModelPath()
+        End If
+
+        Dim pipelineOk As Boolean = StaComInvoker.RunSynchronously(
+            Function()
+                Dim phaseLogger As New AppLogger(Sub(m) writeLog(m))
+                Dim docResult = RunPhase1WithDraft(workingPath,
+                    Function(draft)
+                        writeLog("[POST_VIEWS][PHASE1] Iniciando Matriz Fase 1...")
+                        Dim engine As New Phase1DimensionMatrixEngine(phaseLogger)
+                        Return engine.Run(draft, workingPath)
+                    End Function,
+                    writeLog)
+
+                If docResult Is Nothing OrElse Not docResult.Processed Then
+                    writeLog("[POST_VIEWS][PHASE1][WARN] La acotación no finalizó correctamente.")
+                    Return False
+                End If
+
+                writeLog("[POST_VIEWS][PHASE1][OK] accepted=" & docResult.DimensionsAccepted.ToString(CultureInfo.InvariantCulture) &
+                         " rejected=" & docResult.DimensionsRejected.ToString(CultureInfo.InvariantCulture))
+
+                writeLog("[POST_VIEWS][METADATA] Aplicando cajetín y datos de proyecto (PART LIST intacta)...")
+                Dim metaLogger As New AppLogger(Sub(m) writeLog(m))
+                Dim metaOk As Boolean = DrawingMetadataService.ApplyMetadataToDraftAndLinkedModel(
+                    workingPath,
+                    metadataInput,
+                    fallbackModelPath,
+                    False,
+                    metaLogger,
+                    applyPartList:=False)
+
+                If metaOk Then
+                    writeLog("[POST_VIEWS][METADATA][OK]")
+                Else
+                    writeLog("[POST_VIEWS][METADATA][WARN] Revisa el log de metadatos.")
+                End If
+
+                Return metaOk
+            End Function)
+
+        If pipelineOk Then
+            RecoverSolidEdgeAfterAutomation(writeLog)
+            Dim refreshed As DrawingMetadataInput = Nothing
+            Dim reloadLogger As New AppLogger(Sub(m) writeLog(m))
+            If DrawingMetadataService.TryLoadMetadataFromDraftPath(workingPath, False, reloadLogger, refreshed) AndAlso refreshed IsNot Nothing Then
+                ApplyMetadataToUi(refreshed)
+            End If
+            SaveMetadataMemoryFromUi("post_views_pipeline", includePartList:=False)
+            If Not batchMode Then
+                OpenProcessedDraft(workingPath, writeLog)
+            End If
+            writeLog("[POST_VIEWS][OK] Pipeline completado.")
+        Else
+            writeLog("[POST_VIEWS][FAIL] Pipeline incompleto.")
+        End If
+
+        Return pipelineOk
+    End Function
+
+    Private Sub RecoverSolidEdgeAfterAutomation(Optional log As Action(Of String) = Nothing)
+        Dim writeLog As Action(Of String) = If(log, AddressOf AppendLog)
+        SolidEdgeUiPolicy.TryRecoverSolidEdgeFromRot(New AppLogger(Sub(m) writeLog(m)))
+    End Sub
+
+    Private Function FindOpenDraftDocument(app As SolidEdgeFramework.Application, dftPath As String) As Object
+        If app Is Nothing OrElse String.IsNullOrWhiteSpace(dftPath) Then Return Nothing
+        Return SolidEdgeDraftOpener.FindOpenDraftDocument(app, Path.GetFullPath(dftPath), matchFileName:=True)
+    End Function
+
+    Private Function GetSelectedDimensionDftPaths() As List(Of String)
+        If _resolvingDimensionDftSelection Then
+            Return New List(Of String)(_selectedDimensionDftPaths)
+        End If
+
+        _resolvingDimensionDftSelection = True
+        Try
+            Dim summary As String = BuildDimensionDftSelectionSummary(_selectedDimensionDftPaths)
+            Dim rawText As String = txtDimensionDftPath.Text.Trim()
+
+            If Not String.Equals(rawText, summary, StringComparison.Ordinal) Then
+                _selectedDimensionDftPaths = ParseDimensionDftSelection(rawText)
+            End If
+
+            Dim validPaths = _selectedDimensionDftPaths.
+                Where(Function(path) Not String.IsNullOrWhiteSpace(path) AndAlso File.Exists(path)).
+                Distinct(StringComparer.OrdinalIgnoreCase).
+                ToList()
+
+            If validPaths.Count = 0 AndAlso File.Exists(txtDraftOutputPreview.Text.Trim()) Then
+                validPaths.Add(txtDraftOutputPreview.Text.Trim())
+            End If
+
+            Dim summaryAfter As String = BuildDimensionDftSelectionSummary(validPaths)
+            If Not DimensionDftPathsEqual(_selectedDimensionDftPaths, validPaths) OrElse
+               Not String.Equals(rawText, summaryAfter, StringComparison.Ordinal) Then
+                SetSelectedDimensionDftPaths(validPaths)
+            Else
+                _selectedDimensionDftPaths = validPaths
+            End If
+
+            Return New List(Of String)(validPaths)
+        Finally
+            _resolvingDimensionDftSelection = False
+        End Try
+    End Function
+
+    Private Function ResolveDimensioningDftPath() As String
+        Return GetSelectedDimensionDftPaths().FirstOrDefault()
+    End Function
+
+    Private Function ResolveDirectDimensioningDftPath() As String
+        Dim path As String = ResolveDimensioningDftPath()
+        If String.IsNullOrWhiteSpace(path) Then Return String.Empty
+
+        Try
+            Return IO.Path.GetFullPath(path.Trim())
+        Catch
+            Return path.Trim()
+        End Try
+    End Function
+
+    Private Sub SetSelectedDimensionDftPaths(paths As IEnumerable(Of String))
+        Dim normalized = If(paths, Enumerable.Empty(Of String)()).
+            Where(Function(path) Not String.IsNullOrWhiteSpace(path)).
+            Select(Function(path) path.Trim()).
+            Distinct(StringComparer.OrdinalIgnoreCase).
+            ToList()
+
+        _selectedDimensionDftPaths = normalized
+
+        Dim summary As String = BuildDimensionDftSelectionSummary(normalized)
+        If txtDimensionDftPath IsNot Nothing AndAlso
+           Not String.Equals(txtDimensionDftPath.Text.Trim(), summary, StringComparison.Ordinal) Then
+            txtDimensionDftPath.Text = summary
+        End If
+
+        SyncMetadataDftPathFromWorkspace()
+    End Sub
+
+    Private Shared Function DimensionDftPathsEqual(left As IList(Of String), right As IList(Of String)) As Boolean
+        If left Is Nothing AndAlso right Is Nothing Then Return True
+        If left Is Nothing OrElse right Is Nothing Then Return False
+        If left.Count <> right.Count Then Return False
+        For index As Integer = 0 To left.Count - 1
+            If Not String.Equals(left(index), right(index), StringComparison.OrdinalIgnoreCase) Then
+                Return False
+            End If
+        Next
+        Return True
+    End Function
+
+    Private Function ParseDimensionDftSelection(rawText As String) As List(Of String)
+        If String.IsNullOrWhiteSpace(rawText) Then
+            Return New List(Of String)()
+        End If
+
+        Return rawText.
+            Split(New String() {Environment.NewLine, ";", "|"}, StringSplitOptions.RemoveEmptyEntries).
+            Select(Function(token) token.Trim()).
+            Where(Function(token) token.Length > 0).
+            Distinct(StringComparer.OrdinalIgnoreCase).
+            ToList()
+    End Function
+
+    Private Function BuildDimensionDftSelectionSummary(dftPaths As IList(Of String)) As String
+        If dftPaths Is Nothing OrElse dftPaths.Count = 0 Then
+            Return String.Empty
+        End If
+
+        If dftPaths.Count = 1 Then
+            Return dftPaths(0)
+        End If
+
+        Return String.Format(CultureInfo.InvariantCulture, "{0} DFT seleccionados", dftPaths.Count)
+    End Function
+
+    Private Function GetSelectedDimensionDftPathsOrWarn(tag As String, actionText As String) As List(Of String)
+        Dim dftPaths = GetSelectedDimensionDftPaths()
+        If dftPaths.Count = 0 Then
+            AppendDimensionLog("[" & tag & "][WARN] Selecciona al menos un DFT valido para " & actionText & ".")
+        End If
+
+        Return dftPaths
+    End Function
+
+    Private Sub AppendDimensionBatchHeader(tag As String, dftPaths As IList(Of String))
+        AppendDimensionLog("[" & tag & "][UI] DFT seleccionados: " & dftPaths.Count.ToString(CultureInfo.InvariantCulture))
+        For Each dftPath In dftPaths
+            AppendDimensionLog("[" & tag & "][UI][DFT] " & dftPath)
+        Next
+    End Sub
+
+    Private Sub SetCleanDimensioningButtonsEnabled(enabled As Boolean)
+        If btnRunIntersectionGeometryStudy IsNot Nothing Then btnRunIntersectionGeometryStudy.Enabled = enabled
+        If btnRunSdkDimensionMethodLab IsNot Nothing Then btnRunSdkDimensionMethodLab.Enabled = enabled
+        If btnRunPhase1DimensionMatrix IsNot Nothing Then btnRunPhase1DimensionMatrix.Enabled = enabled
+        If btnDeleteDraftDimensions IsNot Nothing Then btnDeleteDraftDimensions.Enabled = enabled
+        If btnPassDimensionsToBlue IsNot Nothing Then btnPassDimensionsToBlue.Enabled = enabled
+        If btnInsertAutomaticAxes IsNot Nothing Then btnInsertAutomaticAxes.Enabled = enabled
+        If btnAnalyzeDftDimensionsInDimensioning IsNot Nothing Then btnAnalyzeDftDimensionsInDimensioning.Enabled = enabled
+    End Sub
+
+    Private Function DeleteAllDimensionsFromDraft(dftPath As String) As DraftDimensionDeletionResult
+        Dim result As New DraftDimensionDeletionResult()
+        Dim app As SolidEdgeFramework.Application = Nothing
+        Dim draft As DraftDocument = Nothing
+        Dim openedHere As Boolean = False
+        Dim createdApp As Boolean = False
+
+        Try
+            OleMessageFilter.Register()
+            Try
+                app = CType(Marshal.GetActiveObject("SolidEdge.Application"), SolidEdgeFramework.Application)
+            Catch
+                Dim appType As Type = Type.GetTypeFromProgID("SolidEdge.Application", throwOnError:=False)
+                If appType Is Nothing Then Throw New InvalidOperationException("Solid Edge no está registrado como SolidEdge.Application.")
+                app = CType(Activator.CreateInstance(appType), SolidEdgeFramework.Application)
+                createdApp = True
+            End Try
+
+            If app Is Nothing Then Throw New InvalidOperationException("No se pudo abrir Solid Edge.")
+            Try
+                app.Visible = True
+            Catch
+            End Try
+
+            Dim openDoc As Object = FindOpenDraftDocument(app, dftPath)
+            If openDoc Is Nothing Then
+                openDoc = app.Documents.Open(dftPath)
+                openedHere = True
+            End If
+
+            draft = TryCast(openDoc, DraftDocument)
+            If draft Is Nothing Then Throw New InvalidCastException("El documento seleccionado no es DraftDocument.")
+
+            Dim sheets As Object = Nothing
+            Try
+                sheets = draft.Sheets
+            Catch ex As Exception
+                Throw New InvalidOperationException("No se pudieron leer las hojas del DFT: " & ex.Message, ex)
+            End Try
+
+            Dim sheetCount As Integer = SafeCollectionCount(sheets)
+            For i As Integer = 1 To sheetCount
+                Dim sheet As Object = Nothing
+                Try
+                    sheet = CallByName(sheets, "Item", CallType.Method, i)
+                Catch ex As Exception
+                    result.Errors.Add("No se pudo acceder a la hoja #" & i.ToString(CultureInfo.InvariantCulture) & ": " & ex.Message)
+                    Continue For
+                End Try
+
+                result.SheetsVisited += 1
+                DeleteDimensionsFromSheet(sheet, result)
+            Next
+
+            Try
+                If result.DimensionsDeleted > 0 Then draft.Save()
+            Catch ex As Exception
+                result.Errors.Add("No se pudo guardar el DFT tras borrar cotas: " & ex.Message)
+            End Try
+
+            result.Success = result.Errors.Count = 0
+            Return result
+        Finally
+            Try
+                If draft IsNot Nothing Then draft.Activate()
+            Catch
+            End Try
+            Try
+                If draft IsNot Nothing AndAlso Marshal.IsComObject(draft) Then Marshal.ReleaseComObject(draft)
+            Catch
+            End Try
+            Try
+                If createdApp AndAlso app IsNot Nothing Then app.Quit()
+            Catch
+            End Try
+            Try
+                If app IsNot Nothing AndAlso Marshal.IsComObject(app) Then Marshal.ReleaseComObject(app)
+            Catch
+            End Try
+            Try
+                OleMessageFilter.Revoke()
+            Catch
+            End Try
+        End Try
+    End Function
+
+    Private Function ApplyBlueColorToAllDimensionsInDraft(dftPath As String) As DraftDimensionBlueColorResult
+        Dim result As New DraftDimensionBlueColorResult()
+        Dim app As SolidEdgeFramework.Application = Nothing
+        Dim draft As DraftDocument = Nothing
+        Dim createdApp As Boolean = False
+
+        Try
+            OleMessageFilter.Register()
+            Try
+                app = CType(Marshal.GetActiveObject("SolidEdge.Application"), SolidEdgeFramework.Application)
+            Catch
+                Dim appType As Type = Type.GetTypeFromProgID("SolidEdge.Application", throwOnError:=False)
+                If appType Is Nothing Then Throw New InvalidOperationException("Solid Edge no está registrado como SolidEdge.Application.")
+                app = CType(Activator.CreateInstance(appType), SolidEdgeFramework.Application)
+                createdApp = True
+            End Try
+
+            If app Is Nothing Then Throw New InvalidOperationException("No se pudo abrir Solid Edge.")
+            Try
+                app.Visible = True
+            Catch
+            End Try
+
+            Dim normalizedPath As String = Path.GetFullPath(dftPath)
+            Dim openDoc As Object = FindOpenDraftDocument(app, normalizedPath)
+            If openDoc Is Nothing Then
+                openDoc = app.Documents.Open(normalizedPath)
+            End If
+
+            draft = TryCast(openDoc, DraftDocument)
+            If draft Is Nothing Then Throw New InvalidCastException("El documento seleccionado no es DraftDocument.")
+
+            Dim selectSet As Object = Nothing
+            Try
+                selectSet = draft.SelectSet
+                selectSet.RemoveAll()
+            Catch ex As Exception
+                result.Errors.Add("No se pudo preparar SelectSet: " & ex.Message)
+            End Try
+
+            Dim sheets As Object = Nothing
+            Try
+                sheets = draft.Sheets
+            Catch ex As Exception
+                Throw New InvalidOperationException("No se pudieron leer las hojas del DFT: " & ex.Message, ex)
+            End Try
+
+            Dim sheetCount As Integer = SafeCollectionCount(sheets)
+            For i As Integer = 1 To sheetCount
+                Dim sheet As Object = Nothing
+                Try
+                    sheet = CallByName(sheets, "Item", CallType.Method, i)
+                Catch ex As Exception
+                    result.Errors.Add("No se pudo acceder a la hoja #" & i.ToString(CultureInfo.InvariantCulture) & ": " & ex.Message)
+                    Continue For
+                End Try
+
+                result.SheetsVisited += 1
+                ApplyBlueColorToSheetDimensions(sheet, selectSet, result)
+            Next
+
+            Try
+                If result.DimensionsColored > 0 Then draft.Save()
+            Catch ex As Exception
+                result.Errors.Add("No se pudo guardar el DFT tras colorear cotas: " & ex.Message)
+            End Try
+
+            result.Success = result.Errors.Count = 0
+            Return result
+        Finally
+            Try
+                If draft IsNot Nothing Then draft.Activate()
+            Catch
+            End Try
+            Try
+                If draft IsNot Nothing AndAlso Marshal.IsComObject(draft) Then Marshal.ReleaseComObject(draft)
+            Catch
+            End Try
+            Try
+                If createdApp AndAlso app IsNot Nothing Then app.Quit()
+            Catch
+            End Try
+            Try
+                If app IsNot Nothing AndAlso Marshal.IsComObject(app) Then Marshal.ReleaseComObject(app)
+            Catch
+            End Try
+            Try
+                OleMessageFilter.Revoke()
+            Catch
+            End Try
+        End Try
+    End Function
+
+    Private Sub ApplyBlueColorToSheetDimensions(sheet As Object,
+                                                selectSet As Object,
+                                                result As DraftDimensionBlueColorResult)
+        If sheet Is Nothing OrElse result Is Nothing Then Return
+
+        Dim dims As Object = Nothing
+        Try
+            dims = CallByName(sheet, "Dimensions", CallType.Get)
+        Catch ex As Exception
+            result.Errors.Add("No se pudo acceder a Dimensions de una hoja: " & ex.Message)
+            Return
+        End Try
+
+        Dim count As Integer = SafeCollectionCount(dims)
+        result.DimensionsFound += count
+        If count <= 0 Then Return
+
+        For i As Integer = 1 To count
+            Dim dimObj As Object = Nothing
+            Try
+                dimObj = CallByName(dims, "Item", CallType.Method, i)
+            Catch ex As Exception
+                result.DimensionsFailed += 1
+                result.Errors.Add("No se pudo leer una cota: " & ex.Message)
+                Continue For
+            End Try
+
+            If Phase1DimensionAcceptanceGate.TryApplyBlueColor(dimObj) Then
+                result.DimensionsColored += 1
+            Else
+                result.DimensionsFailed += 1
+            End If
+
+            If selectSet Is Nothing Then Continue For
+            Try
+                selectSet.Add(dimObj)
+                result.DimensionsSelected += 1
+            Catch ex As Exception
+                result.Errors.Add("No se pudo seleccionar una cota: " & ex.Message)
+            End Try
+        Next
+    End Sub
+
+    Private Sub DeleteDimensionsFromSheet(sheet As Object, result As DraftDimensionDeletionResult)
+        If sheet Is Nothing OrElse result Is Nothing Then Return
+
+        Dim dims As Object = Nothing
+        Try
+            dims = CallByName(sheet, "Dimensions", CallType.Get)
+        Catch ex As Exception
+            result.Errors.Add("No se pudo acceder a Dimensions de una hoja: " & ex.Message)
+            Return
+        End Try
+
+        Dim count As Integer = SafeCollectionCount(dims)
+        result.DimensionsFound += count
+        If count <= 0 Then Return
+
+        Dim snapshot As New List(Of Object)()
+        For i As Integer = 1 To count
+            Try
+                Dim dimObj As Object = CallByName(dims, "Item", CallType.Method, i)
+                If dimObj IsNot Nothing Then snapshot.Add(dimObj)
+            Catch ex As Exception
+                result.Errors.Add("No se pudo leer una cota de la hoja: " & ex.Message)
+            End Try
+        Next
+
+        For Each dimObj In snapshot
+            Try
+                CallByName(dimObj, "Delete", CallType.Method)
+                result.DimensionsDeleted += 1
+            Catch ex As Exception
+                result.Errors.Add("No se pudo borrar una cota: " & ex.Message)
+            End Try
+        Next
+    End Sub
+
+    Private Function SafeCollectionCount(collection As Object) As Integer
+        If collection Is Nothing Then Return 0
+        Try
+            Return Convert.ToInt32(CallByName(collection, "Count", CallType.Get), CultureInfo.InvariantCulture)
+        Catch
+            Return 0
+        End Try
+    End Function
+
+    Private Sub btnRunAdboProbe_Click(sender As Object, e As EventArgs) Handles btnRunAdboProbe.Click
+        txtDimensionLog.Clear()
+        BeginMasterOutputSession("adbo_probe", AddressOf AppendDimensionLog)
+
+        Dim dftPath As String = PrepareDimensionDftForSession(ResolveDimensioningDftPath(), AddressOf AppendDimensionLog)
+
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then
+            AppendDimensionLog("[ADBO-PROBE][WARN] Selecciona un DFT valido para ejecutar la sonda.")
+            Return
+        End If
+
+        AppendDimensionLog("[ADBO-PROBE][START] " & dftPath)
+        Dim logger As New AppLogger(AddressOf AppendDimensionLog)
+        Dim engine As New ADBOForensicProbeEngine(logger)
+        Dim result As ADBOForensicProbeResult = engine.RunProbe(dftPath, openSolidEdgeVisible:=True)
+
+        AppendDimensionLog("")
+        AppendDimensionLog("[ADBO-PROBE][FINAL]")
+        AppendDimensionLog("DFT=" & result.DftPath)
+        AppendDimensionLog("ViewsVisited=" & result.ViewsVisited.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("ViewsUsable=" & result.ViewsUsable.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Lines=" & result.LinesFound.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Circles=" & result.CirclesFound.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Arcs=" & result.ArcsFound.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Attempts=" & result.PairAttempts.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Successes=" & result.PairSuccesses.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Success=" & result.Success.ToString())
+
+        Dim probeLogPath As String = SaveLogNearDft(dftPath, "_adbo_probe.txt", txtDimensionLog.Text, "[ADBO-PROBE][SAVE_LOG]")
+        OpenProcessedDraft(dftPath, AddressOf AppendDimensionLog)
+    End Sub
+
+
+    Private Sub InitializeDimensioningOutputFolderRow()
+        If txtDimensionOutputFolder IsNot Nothing Then Return
+
+        lblDimensionOutputFolder = New Label() With {
+            .Text = "Carpeta de salida",
+            .AutoSize = True,
+            .Location = New Point(12, 42)
+        }
+
+        txtDimensionOutputFolder = New TextBox() With {
+            .Location = New Point(142, 39),
+            .Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right
+        }
+
+        btnSelectDimensionOutputFolder = New Button() With {
+            .Text = "Seleccionar",
+            .Location = New Point(765, 37),
+            .Size = New Size(75, 23),
+            .Anchor = AnchorStyles.Top Or AnchorStyles.Right,
+            .UseVisualStyleBackColor = True
+        }
+
+        AddHandler btnSelectDimensionOutputFolder.Click, AddressOf btnSelectDimensionOutputFolder_Click
+        AddHandler txtDimensionOutputFolder.TextChanged, AddressOf txtDimensionOutputFolder_TextChanged
+
+        tabDimensioning.Controls.Add(lblDimensionOutputFolder)
+        tabDimensioning.Controls.Add(txtDimensionOutputFolder)
+        tabDimensioning.Controls.Add(btnSelectDimensionOutputFolder)
+
+        ResizeDimensioningOutputFolderRow()
+
+        Dim folder As String = MasterOutputPathService.GetSessionFolder()
+        If String.IsNullOrWhiteSpace(folder) Then folder = MasterOutputPathService.RootFolder
+        txtDimensionOutputFolder.Text = folder
+
+    End Sub
+
+    Private Sub ResizeDimensioningOutputFolderRow()
+        If txtDimensionOutputFolder Is Nothing OrElse btnSelectDimensionOutputFolder Is Nothing Then Return
+        Dim rightMargin As Integer = 12
+        Dim selectWidth As Integer = btnSelectDimensionOutputFolder.Width
+        txtDimensionOutputFolder.Width = Math.Max(120, tabDimensioning.ClientSize.Width - txtDimensionOutputFolder.Left - selectWidth - rightMargin - 6)
+        btnSelectDimensionOutputFolder.Left = Math.Max(txtDimensionOutputFolder.Right + 6, tabDimensioning.ClientSize.Width - selectWidth - rightMargin)
+    End Sub
+
+    Private Sub btnSelectDimensionOutputFolder_Click(sender As Object, e As EventArgs)
+        Using dialog As New FolderBrowserDialog()
+            dialog.Description = "Seleccionar carpeta de salida"
+            Dim currentPath As String = If(txtDimensionOutputFolder Is Nothing, String.Empty, txtDimensionOutputFolder.Text.Trim())
+            If Directory.Exists(currentPath) Then
+                dialog.SelectedPath = currentPath
+            End If
+            If dialog.ShowDialog(Me) <> DialogResult.OK Then Return
+            _dimensionOutputFolderSelectedManually = True
+            txtDimensionOutputFolder.Text = dialog.SelectedPath
+        End Using
+    End Sub
+
+    Private Sub txtDimensionOutputFolder_TextChanged(sender As Object, e As EventArgs)
+        If txtDimensionOutputFolder IsNot Nothing AndAlso txtDimensionOutputFolder.Focused Then
+            _dimensionOutputFolderSelectedManually = True
+        End If
+    End Sub
+
+    Private Sub InitializeDimensioningProgressMirror()
+        If tabDimensioning Is Nothing OrElse progressDimensioning IsNot Nothing Then Return
+
+        InitializeDimensioningOutputFolderRow()
+        EnsureDimensioningLabTab()
+
+        btnPassDimensionsToBlue = New Button() With {
+            .Name = "btnPassDimensionsToBlue",
+            .Text = "Pasar cotas a Azul",
+            .UseVisualStyleBackColor = True
+        }
+        AddHandler btnPassDimensionsToBlue.Click, AddressOf btnPassDimensionsToBlue_Click
+
+        btnInsertAutomaticAxes = New Button() With {
+            .Name = "btnInsertAutomaticAxes",
+            .Text = "Insertar ejes automáticos en DFT",
+            .UseVisualStyleBackColor = True
+        }
+        AddHandler btnInsertAutomaticAxes.Click, AddressOf btnInsertAutomaticAxes_Click
+
+        btnAnalyzeDftDimensionsInDimensioning = New Button() With {
+            .Name = "btnAnalyzeDftDimensionsInDimensioning",
+            .Text = "Análisis del DFT y sus dimensions",
+            .UseVisualStyleBackColor = True
+        }
+        AddHandler btnAnalyzeDftDimensionsInDimensioning.Click, AddressOf btnAnalyzeDftDimensions_Click
+
+        btnDeleteDraftDimensions = New Button() With {
+            .Name = "btnDeleteDraftDimensions",
+            .Text = "Borrar cotas del DFT seleccionado",
+            .UseVisualStyleBackColor = True
+        }
+        AddHandler btnDeleteDraftDimensions.Click, AddressOf btnDeleteDraftDimensions_Click
+
+        btnRunIntersectionGeometryStudy = New Button() With {
+            .Name = "btnRunIntersectionGeometryStudy",
+            .Text = "Estudio geométrico de intersecciones",
+            .UseVisualStyleBackColor = True
+        }
+        AddHandler btnRunIntersectionGeometryStudy.Click, AddressOf btnRunIntersectionGeometryStudy_Click
+
+        btnRunSdkDimensionMethodLab = New Button() With {
+            .Name = "btnRunSdkDimensionMethodLab",
+            .Text = "Laboratorio SDK de cotas (in situ)",
+            .UseVisualStyleBackColor = True
+        }
+        AddHandler btnRunSdkDimensionMethodLab.Click, AddressOf btnRunSdkDimensionMethodLab_Click
+
+        btnRunDimensionAnchoringLab = New Button() With {
+            .Name = "btnRunDimensionAnchoringLab",
+            .Text = "LAB - Enganche cotas (GetKeyPoint/SetKeyPoint)",
+            .UseVisualStyleBackColor = True
+        }
+        AddHandler btnRunDimensionAnchoringLab.Click, AddressOf btnRunDimensionAnchoringLab_Click
+
+        btnRunDimensionBaselineEnganche = New Button() With {
+            .Name = "btnRunDimensionBaselineEnganche",
+            .Text = "Baseline enganche cotas (antes/despues fuente)",
+            .UseVisualStyleBackColor = True
+        }
+        AddHandler btnRunDimensionBaselineEnganche.Click, AddressOf btnRunDimensionBaselineEnganche_Click
+
+        btnVerifyDimensionEnganche = New Button() With {
+            .Name = "btnVerifyDimensionEnganche",
+            .Text = "Verificar enganche cota (indice)",
+            .UseVisualStyleBackColor = True
+        }
+        AddHandler btnVerifyDimensionEnganche.Click, AddressOf btnVerifyDimensionEnganche_Click
+
+        btnRunPhase1DimensionMatrix = New Button() With {
+            .Name = "btnRunPhase1DimensionMatrix",
+            .Text = "Motor Matriz Fase 1 (DFT real)",
+            .UseVisualStyleBackColor = True
+        }
+        AddHandler btnRunPhase1DimensionMatrix.Click, AddressOf btnRunPhase1DimensionMatrix_Click
+
+        lblDimensionProductionGroup = CreateDimensionSectionLabel("Producción / uso normal")
+        lblDimensionDiagnosticsGroup = CreateDimensionSectionLabel("Laboratorio / diagnóstico")
+        lblDimensionLabHint = New Label() With {
+            .Text = "Selecciona el DFT en la pestaña Acotación. Los logs y el progreso siguen mostrándose allí.",
+            .AutoSize = False,
+            .Height = 32,
+            .ForeColor = Color.FromArgb(80, 80, 80),
+            .TextAlign = ContentAlignment.MiddleLeft
+        }
+
+        lblDimensioningProgressStatus = CreateProgressMirrorStatusLabel()
+        progressDimensioning = CreateProgressMirrorBar()
+
+        tabDimensioning.Controls.Add(btnPassDimensionsToBlue)
+        tabDimensioning.Controls.Add(btnInsertAutomaticAxes)
+        tabDimensioning.Controls.Add(btnDeleteDraftDimensions)
+        tabDimensioning.Controls.Add(lblDimensionProductionGroup)
+        tabDimensioning.Controls.Add(lblDimensioningProgressStatus)
+        tabDimensioning.Controls.Add(progressDimensioning)
+
+        _tabDimensioningLab.Controls.Add(lblDimensionDiagnosticsGroup)
+        _tabDimensioningLab.Controls.Add(lblDimensionLabHint)
+        _tabDimensioningLab.Controls.Add(btnRunDimensioningV2)
+        _tabDimensioningLab.Controls.Add(btnRunDimensioningV2Recovered)
+        _tabDimensioningLab.Controls.Add(btnRunDimCoreRecommended)
+        _tabDimensioningLab.Controls.Add(btnRunDimCoreMultiWindow)
+        _tabDimensioningLab.Controls.Add(btnRunAdboProbe)
+        _tabDimensioningLab.Controls.Add(btnRunAnchorPointLab)
+        _tabDimensioningLab.Controls.Add(btnAnalyzeDftDimensionsInDimensioning)
+        _tabDimensioningLab.Controls.Add(btnRunIntersectionGeometryStudy)
+        _tabDimensioningLab.Controls.Add(btnRunSdkDimensionMethodLab)
+        _tabDimensioningLab.Controls.Add(btnRunDimensionAnchoringLab)
+        _tabDimensioningLab.Controls.Add(btnRunDimensionBaselineEnganche)
+        _tabDimensioningLab.Controls.Add(btnVerifyDimensionEnganche)
+        _tabDimensioningLab.Controls.Add(btnRunPhase1DimensionMatrix)
+
+        RegisterProgressMirror(progressDimensioning, lblDimensioningProgressStatus)
+
+        If Not _dimensioningLayoutHooked Then
+            AddHandler tabDimensioning.Resize, AddressOf tabDimensioning_LayoutChanged
+            AddHandler _tabDimensioningLab.Resize, AddressOf tabDimensioningLab_LayoutChanged
+            _dimensioningLayoutHooked = True
+        End If
+
+        LayoutDimensioningActionButtons()
+        LayoutDimensioningLabButtons()
+    End Sub
+
+    Private Sub EnsureDimensioningLabTab()
+        If _tabDimensioningLab IsNot Nothing Then Return
+
+        _tabDimensioningLab = New TabPage("Acotación LAB") With {
+            .UseVisualStyleBackColor = True
+        }
+
+        Dim insertIndex As Integer = tabMain.TabPages.IndexOf(tabDimensioning) + 1
+        If insertIndex <= 0 Then insertIndex = tabMain.TabPages.Count
+        tabMain.TabPages.Insert(insertIndex, _tabDimensioningLab)
+    End Sub
+
+    Private Sub tabDimensioning_LayoutChanged(sender As Object, e As EventArgs)
+        ResizeDimensioningOutputFolderRow()
+        LayoutDimensioningActionButtons()
+    End Sub
+
+    Private Sub tabDimensioningLab_LayoutChanged(sender As Object, e As EventArgs)
+        LayoutDimensioningLabButtons()
+    End Sub
+
+    Private Function GetDimensionButtonsHeaderTop() As Integer
+        Return 74 + DimensionOutputFolderRowHeight
+    End Function
+
+    Private Function GetDimensionButtonsTopBase() As Integer
+        Return GetDimensionButtonsHeaderTop() + 22
+    End Function
+
+    Private Sub LayoutDimensioningActionButtons()
+        If tabDimensioning Is Nothing Then Return
+
+        Dim headerTop As Integer = GetDimensionButtonsHeaderTop()
+        Dim topBase As Integer = GetDimensionButtonsTopBase()
+        Dim margin As Integer = DimensionButtonMargin
+        Dim contentWidth As Integer = Math.Max(100, tabDimensioning.ClientSize.Width - margin * 2)
+        Dim productionButtons As Button() = {
+            btnRunDimPatternRecommended,
+            btnPassDimensionsToBlue,
+            btnDeleteDraftDimensions,
+            btnInsertAutomaticAxes
+        }
+
+        If lblDimensionProductionGroup IsNot Nothing Then
+            lblDimensionProductionGroup.Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right
+            lblDimensionProductionGroup.SetBounds(margin, headerTop, contentWidth, 18)
+        End If
+
+        LayoutDimensioningButtonColumn(productionButtons, margin, topBase, contentWidth, DimensionButtonRowHeight, DimensionButtonRowStep)
+
+        Dim rowCount As Integer = CountDimensioningButtons(productionButtons)
+        Dim progressTop As Integer = topBase + rowCount * DimensionButtonRowStep + 4
+
+        If lblDimensioningProgressStatus IsNot Nothing Then
+            lblDimensioningProgressStatus.Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right
+            lblDimensioningProgressStatus.SetBounds(margin, progressTop, contentWidth, 18)
+        End If
+
+        If progressDimensioning IsNot Nothing Then
+            progressDimensioning.Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right
+            progressDimensioning.SetBounds(margin, progressTop + 21, contentWidth, 18)
+        End If
+
+        If txtDimensionLog IsNot Nothing Then
+            txtDimensionLog.Anchor = AnchorStyles.Top Or AnchorStyles.Bottom Or AnchorStyles.Left Or AnchorStyles.Right
+            txtDimensionLog.SetBounds(margin,
+                                      progressTop + 46,
+                                      contentWidth,
+                                      Math.Max(120, tabDimensioning.ClientSize.Height - progressTop - 58))
+        End If
+    End Sub
+
+    Private Sub LayoutDimensioningLabButtons()
+        If _tabDimensioningLab Is Nothing Then Return
+
+        Dim margin As Integer = 12
+        Dim headerTop As Integer = 14
+        Dim contentWidth As Integer = Math.Max(100, _tabDimensioningLab.ClientSize.Width - margin * 2)
+
+        If lblDimensionDiagnosticsGroup IsNot Nothing Then
+            lblDimensionDiagnosticsGroup.Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right
+            lblDimensionDiagnosticsGroup.SetBounds(margin, headerTop, contentWidth, 18)
+        End If
+
+        If lblDimensionLabHint IsNot Nothing Then
+            lblDimensionLabHint.Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right
+            lblDimensionLabHint.SetBounds(margin, headerTop + 22, contentWidth, 32)
+        End If
+
+        Dim labButtons As Button() = {
+            btnRunDimensioningV2,
+            btnRunDimensioningV2Recovered,
+            btnRunDimCoreRecommended,
+            btnRunDimCoreMultiWindow,
+            btnRunAdboProbe,
+            btnRunAnchorPointLab,
+            btnAnalyzeDftDimensionsInDimensioning,
+            btnRunIntersectionGeometryStudy,
+            btnRunSdkDimensionMethodLab,
+            btnRunDimensionAnchoringLab,
+            btnRunDimensionBaselineEnganche,
+            btnVerifyDimensionEnganche,
+            btnRunPhase1DimensionMatrix
+        }
+
+        LayoutDimensioningButtonColumn(labButtons, margin, headerTop + 62, contentWidth, DimensionButtonRowHeight, DimensionButtonRowStep)
+    End Sub
+
+    Private Shared Function CreateDimensionSectionLabel(text As String) As Label
+        Return New Label() With {
+            .Text = text,
+            .AutoSize = False,
+            .Height = 18,
+            .Font = New Font(SystemFonts.DefaultFont, FontStyle.Bold),
+            .ForeColor = Color.FromArgb(55, 55, 55),
+            .TextAlign = ContentAlignment.MiddleLeft
+        }
+    End Function
+
+    Private Shared Sub LayoutDimensioningButtonColumn(buttons As Button(),
+                                                      x As Integer,
+                                                      topBase As Integer,
+                                                      width As Integer,
+                                                      height As Integer,
+                                                      rowStep As Integer)
+        For i As Integer = 0 To buttons.Length - 1
+            Dim button As Button = buttons(i)
+            If button Is Nothing Then Continue For
+            button.Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right
+            button.SetBounds(x, topBase + i * rowStep, width, height)
+        Next
+    End Sub
+
+    Private Shared Function CountDimensioningButtons(buttons As Button()) As Integer
+        Dim count As Integer = 0
+        For Each button As Button In buttons
+            If button IsNot Nothing Then count += 1
+        Next
+        Return count
+    End Function
+
+    Private Class DraftDimensionDeletionResult
+        Public Property Success As Boolean
+        Public Property SheetsVisited As Integer
+        Public Property DimensionsFound As Integer
+        Public Property DimensionsDeleted As Integer
+        Public Property Errors As New List(Of String)()
+    End Class
+
+    Private Class DraftDimensionBlueColorResult
+        Public Property Success As Boolean
+        Public Property SheetsVisited As Integer
+        Public Property DimensionsFound As Integer
+        Public Property DimensionsColored As Integer
+        Public Property DimensionsSelected As Integer
+        Public Property DimensionsFailed As Integer
+        Public Property Errors As New List(Of String)()
+    End Class
+End Class

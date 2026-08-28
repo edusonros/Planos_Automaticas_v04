@@ -1,8 +1,6 @@
 Option Strict Off
 
 Imports System.Globalization
-Imports Microsoft.VisualBasic
-Imports PlanosAutomaticosConrad.SdkMethodTests
 
 Namespace Phase1Dimensioning
 
@@ -21,20 +19,8 @@ Namespace Phase1Dimensioning
                                                   logger As AppLogger,
                                                   Optional label As String = Nothing) As Boolean
       If dimObj Is Nothing OrElse count <= 1 Then Return False
-      Dim prefix = BuildQuantityPrefix(count)
-      If String.IsNullOrWhiteSpace(prefix) Then Return False
-      Try
-        CallByName(dimObj, "Prefix", CallType.Let, prefix)
-        SdkDimensionPostPlacementHelper.TryUpdateStatus(dimObj)
-        logger?.Log("[PHASE1][DIA_PREFIX][OK] label=" & If(label, "?") &
-                    " count=" & count.ToString(CultureInfo.InvariantCulture) &
-                    " prefix=" & prefix)
-        Return True
-      Catch ex As Exception
-        logger?.Warn("[PHASE1][DIA_PREFIX][FAIL] label=" & If(label, "?") &
-                     " error=" & ex.Message)
-        Return False
-      End Try
+      ' Dimension.Prefix no existe en este SDK (DISP_E_UNKNOWNNAME). No intentar COM.
+      Return False
     End Function
   End Class
 

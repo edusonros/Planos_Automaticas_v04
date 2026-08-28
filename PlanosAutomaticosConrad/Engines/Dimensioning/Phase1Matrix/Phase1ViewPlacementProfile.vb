@@ -30,7 +30,7 @@ Namespace Phase1Dimensioning
         Return Phase1ViewPlacementRole.FlatPattern
       End If
 
-      Dim flat = FindFlatContext(allContexts)
+      Dim flat = FindReferenceContext(allContexts)
       If flat IsNot Nothing AndAlso Phase1DimensionViewPolicy.IsThinEdgeProjection(
           ctx.HorizontalSpan, ctx.VerticalSpan, flat.HorizontalSpan, flat.VerticalSpan) Then
         If Phase1DimensionValueHelper.ValuesCloseModel(ctx.HorizontalSpan, flat.HorizontalSpan) AndAlso
@@ -38,9 +38,10 @@ Namespace Phase1Dimensioning
            ctx.VerticalSpan < flat.VerticalSpan * 0.18R Then
           Return Phase1ViewPlacementRole.EdgeHorizontal
         End If
-        If Phase1DimensionValueHelper.ValuesCloseModel(ctx.VerticalSpan, flat.VerticalSpan) AndAlso
-           Not Double.IsNaN(ctx.HorizontalSpan) AndAlso Not Double.IsNaN(flat.HorizontalSpan) AndAlso
-           ctx.HorizontalSpan < flat.HorizontalSpan * 0.18R Then
+        ' Canto vertical: eje fino en H y altura útil en V (puede ser 240 plegado, no 295 del flat).
+        If Not Double.IsNaN(ctx.HorizontalSpan) AndAlso Not Double.IsNaN(flat.HorizontalSpan) AndAlso
+           ctx.HorizontalSpan < flat.HorizontalSpan * 0.18R AndAlso
+           Not Double.IsNaN(ctx.VerticalSpan) AndAlso ctx.VerticalSpan > ctx.HorizontalSpan * 2.5R Then
           Return Phase1ViewPlacementRole.EdgeVertical
         End If
       End If
@@ -98,8 +99,8 @@ Namespace Phase1Dimensioning
                                                          allContexts As IList(Of Phase1ViewContext),
                                                          role As Phase1ViewPlacementRole) As Double
       If role = Phase1ViewPlacementRole.EdgeHorizontal Then
-        Dim flat = FindFlatContext(allContexts)
-        If flat IsNot Nothing AndAlso Not Double.IsNaN(flat.HorizontalSpan) Then Return flat.HorizontalSpan
+        Dim ref = FindReferenceContext(allContexts)
+        If ref IsNot Nothing AndAlso Not Double.IsNaN(ref.HorizontalSpan) Then Return ref.HorizontalSpan
       End If
       If ctx Is Nothing Then Return Double.NaN
       Return ctx.HorizontalSpan
@@ -109,6 +110,8 @@ Namespace Phase1Dimensioning
                                                         allContexts As IList(Of Phase1ViewContext),
                                                         role As Phase1ViewPlacementRole) As Double
       If role = Phase1ViewPlacementRole.EdgeVertical Then
+        Dim principal = FindPrincipalContext(allContexts)
+        If principal IsNot Nothing AndAlso Not Double.IsNaN(principal.VerticalSpan) Then Return principal.VerticalSpan
         Dim flat = FindFlatContext(allContexts)
         If flat IsNot Nothing AndAlso Not Double.IsNaN(flat.VerticalSpan) Then Return flat.VerticalSpan
       End If
@@ -120,9 +123,20 @@ Namespace Phase1Dimensioning
       Return role = Phase1ViewPlacementRole.EdgeHorizontal OrElse role = Phase1ViewPlacementRole.EdgeVertical
     End Function
 
+    Private Shared Function FindReferenceContext(allContexts As IList(Of Phase1ViewContext)) As Phase1ViewContext
+      Dim flat = FindFlatContext(allContexts)
+      If flat IsNot Nothing Then Return flat
+      Return FindPrincipalContext(allContexts)
+    End Function
+
     Private Shared Function FindFlatContext(allContexts As IList(Of Phase1ViewContext)) As Phase1ViewContext
       If allContexts Is Nothing Then Return Nothing
       Return allContexts.FirstOrDefault(Function(c) c IsNot Nothing AndAlso c.IsFlatView)
+    End Function
+
+    Private Shared Function FindPrincipalContext(allContexts As IList(Of Phase1ViewContext)) As Phase1ViewContext
+      If allContexts Is Nothing Then Return Nothing
+      Return allContexts.FirstOrDefault(Function(c) c IsNot Nothing AndAlso c.IsPrincipal)
     End Function
   End Class
 

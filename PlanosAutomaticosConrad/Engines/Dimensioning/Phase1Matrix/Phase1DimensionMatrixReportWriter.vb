@@ -20,6 +20,7 @@ Namespace Phase1Dimensioning
 
       Dim sb As New StringBuilder()
       sb.AppendLine("## Resumen Phase1 Matriz")
+      sb.AppendLine("EngineTag=" & Phase1DevelopmentCheckpoint.Tag)
       sb.AppendLine("OutputFolder=" & MasterOutputPathService.GetSessionFolder())
       sb.AppendLine("DFT_Original=" & If(docResult.DftOriginal, ""))
       sb.AppendLine("DFT=" & If(docResult.DftPath, ""))
@@ -28,6 +29,7 @@ Namespace Phase1Dimensioning
       sb.AppendLine("ViewsScanned=" & docResult.ViewsScanned.ToString(CultureInfo.InvariantCulture))
       sb.AppendLine("ViewsExcluded=" & docResult.ViewsExcluded.ToString(CultureInfo.InvariantCulture))
       sb.AppendLine("PrincipalView=" & If(docResult.PrincipalViewName, ""))
+      sb.AppendLine("PrincipalSelection=" & If(docResult.PrincipalSelectionNote, ""))
       sb.AppendLine("DimensionsAccepted=" & docResult.DimensionsAccepted.ToString(CultureInfo.InvariantCulture))
       sb.AppendLine("DimensionsRejected=" & docResult.DimensionsRejected.ToString(CultureInfo.InvariantCulture))
       sb.AppendLine("DimensionsSkipped=" & docResult.DimensionsSkipped.ToString(CultureInfo.InvariantCulture))
@@ -38,6 +40,13 @@ Namespace Phase1Dimensioning
       AppendFilterCatalog(sb)
       AppendRejectionSummary(sb, docResult.Attempts)
       sb.AppendLine()
+      If docResult.ViewAuditLines IsNot Nothing AndAlso docResult.ViewAuditLines.Count > 0 Then
+        sb.AppendLine("## Vistas analizadas")
+        For Each line In docResult.ViewAuditLines
+          sb.AppendLine(line)
+        Next
+        sb.AppendLine()
+      End If
       AppendTrackEngancheSummary(sb, docResult.Attempts)
       sb.AppendLine()
       sb.AppendLine("## Intentos")

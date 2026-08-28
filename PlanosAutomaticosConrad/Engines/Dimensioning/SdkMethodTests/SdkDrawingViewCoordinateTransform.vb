@@ -258,9 +258,16 @@ Namespace SdkMethodTests
                                                      ByRef minX As Double,
                                                      ByRef minY As Double,
                                                      ByRef maxX As Double,
-                                                     ByRef maxY As Double) As Boolean
+                                                     ByRef maxY As Double,
+                                                     Optional ByRef methodUsed As String = "",
+                                                     Optional ByRef failureReason As String = "") As Boolean
             minX = 0R : minY = 0R : maxX = 0R : maxY = 0R
-            If dimObj Is Nothing Then Return False
+            methodUsed = ""
+            failureReason = ""
+            If dimObj Is Nothing Then
+                failureReason = "Dimension object is Nothing."
+                Return False
+            End If
 
             Try
                 Dim typed = TryCast(dimObj, Dimension)
@@ -271,9 +278,12 @@ Namespace SdkMethodTests
                     minY = Math.Min(y1, y2)
                     maxX = Math.Max(x1, x2)
                     maxY = Math.Max(y1, y2)
-                    Return IsNonDegenerateRange(minX, minY, maxX, maxY)
+                    methodUsed = "TypedCOM:SolidEdgeFrameworkSupport.Dimension.Range"
+                    If IsNonDegenerateRange(minX, minY, maxX, maxY) Then Return True
+                    failureReason = "Typed COM returned degenerate or invalid range."
                 End If
-            Catch
+            Catch ex As Exception
+                failureReason = ex.Message
             End Try
 
             Try
@@ -283,8 +293,12 @@ Namespace SdkMethodTests
                 minY = Math.Min(y1, y2)
                 maxX = Math.Max(x1, x2)
                 maxY = Math.Max(y1, y2)
-                Return IsNonDegenerateRange(minX, minY, maxX, maxY)
-            Catch
+                methodUsed = "FallbackReflection:CallByName(Range)"
+                If IsNonDegenerateRange(minX, minY, maxX, maxY) Then Return True
+                failureReason = "Reflection fallback returned degenerate or invalid range."
+                Return False
+            Catch ex As Exception
+                If String.IsNullOrWhiteSpace(failureReason) Then failureReason = ex.Message
                 Return False
             End Try
         End Function

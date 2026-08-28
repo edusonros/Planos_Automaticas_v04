@@ -75,11 +75,6 @@ Namespace SdkMethodTests
                             If Not HasEquivalentRectangle(result, rectangle, tol) Then
                                 labelIndex += 1
                                 result.Add(rectangle)
-                                logger?.Log("[SDKTEST][RECTANGLE_DETECT] view=" & viewInfo.ViewName &
-                                            " label=" & rectangle.Label &
-                                            " width=" & Fmt(width) &
-                                            " height=" & Fmt(height) &
-                                            " exterior=" & rectangle.IsExteriorLike.ToString())
                             End If
                         Next
                     Next

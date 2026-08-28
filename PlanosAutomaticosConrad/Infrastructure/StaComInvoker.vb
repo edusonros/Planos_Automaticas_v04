@@ -1,5 +1,6 @@
 Option Strict Off
 
+Imports System.Drawing
 Imports System.Threading
 Imports System.Threading.Tasks
 Imports System.Windows.Forms
@@ -8,7 +9,7 @@ Public NotInheritable Class StaComInvoker
     Private Shared ReadOnly _initLock As New Object()
     Private Shared ReadOnly _controlReady As New ManualResetEventSlim(False)
     Private Shared _staThread As Thread
-    Private Shared _dispatchControl As Control
+    Private Shared _hostForm As Form
 
     Private Sub New()
     End Sub
@@ -20,7 +21,7 @@ Public NotInheritable Class StaComInvoker
 
         Dim tcs As New TaskCompletionSource(Of T)(TaskCreationOptions.RunContinuationsAsynchronously)
 
-        _dispatchControl.BeginInvoke(
+        _hostForm.BeginInvoke(
             New MethodInvoker(
                 Sub()
                     Try
@@ -38,9 +39,9 @@ Public NotInheritable Class StaComInvoker
         If work Is Nothing Then Throw New ArgumentNullException(NameOf(work))
 
         EnsureInitialized()
-        If _dispatchControl.InvokeRequired Then
+        If _hostForm.InvokeRequired Then
             Dim result As T = Nothing
-            _dispatchControl.Invoke(
+            _hostForm.Invoke(
                 New Action(
                     Sub()
                         result = work()
@@ -52,12 +53,12 @@ Public NotInheritable Class StaComInvoker
     End Function
 
     Private Shared Sub EnsureInitialized()
-        If _dispatchControl IsNot Nothing AndAlso Not _dispatchControl.IsDisposed Then
+        If _hostForm IsNot Nothing AndAlso Not _hostForm.IsDisposed Then
             Return
         End If
 
         SyncLock _initLock
-            If _dispatchControl IsNot Nothing AndAlso Not _dispatchControl.IsDisposed Then
+            If _hostForm IsNot Nothing AndAlso Not _hostForm.IsDisposed Then
                 Return
             End If
 
@@ -65,10 +66,16 @@ Public NotInheritable Class StaComInvoker
             _staThread =
                 New Thread(
                     Sub()
-                        _dispatchControl = New Control()
-                        _dispatchControl.CreateControl()
+                        _hostForm = New Form() With {
+                            .ShowInTaskbar = False,
+                            .FormBorderStyle = FormBorderStyle.FixedToolWindow,
+                            .StartPosition = FormStartPosition.Manual,
+                            .Location = New Drawing.Point(-32000, -32000),
+                            .Size = New Drawing.Size(1, 1)
+                        }
+                        _hostForm.CreateControl()
                         _controlReady.Set()
-                        Application.Run()
+                        Application.Run(_hostForm)
                     End Sub)
 
             _staThread.SetApartmentState(ApartmentState.STA)

@@ -7,6 +7,7 @@ Imports System.IO
 Imports System.Linq
 Imports System.Reflection
 Imports Microsoft.VisualBasic
+Imports PlanosAutomaticosConrad.DimensioningCommon
 Imports PlanosAutomaticosConrad.GeometryStudy
 Imports PlanosAutomaticosConrad.SdkMethodTests
 Imports SolidEdgeDraft
@@ -26,6 +27,7 @@ Namespace Phase1Dimensioning
     End Sub
 
     Public Function Run(draft As DraftDocument, dftPath As String) As Phase1DimensionDocumentResult
+      Dim runStartedAt As DateTime = DateTime.UtcNow
       Dim docResult As New Phase1DimensionDocumentResult With {.DftPath = dftPath}
       If draft Is Nothing Then
         docResult.Messages.Add("DraftDocument nulo.")
@@ -34,9 +36,7 @@ Namespace Phase1Dimensioning
 
       Try
         _logger.Log("[PHASE1][CHECKPOINT] " & Phase1DevelopmentCheckpoint.Tag & " — " & Phase1DevelopmentCheckpoint.Summary)
-        Phase1DimensionFilterCatalog.LogActiveFilterCatalog(_logger)
         Phase1DimensionPlacementAudit.Reset()
-        _logger.Log("[PHASE1][TRACK_ENGANCHE] ON — log TrackDistance (m/mm) al crear/aceptar cada cota")
         If Phase1PlacementPreferences.EnableDimensionPlacementAudit Then
           _logger.Log("[PHASE1][DIM_AUDIT] ON — log TrackDistance/Range/DisplayLineCount sobre Dimension")
         End If
@@ -61,11 +61,17 @@ Namespace Phase1Dimensioning
 
         Dim viewContexts = Phase1DimensionViewPolicy.BuildContexts(views)
         _viewContexts = viewContexts
+        docResult.ViewAuditLines = Phase1DimensionViewPolicy.BuildViewAuditLines(viewContexts)
+        For Each line In docResult.ViewAuditLines
+          _logger.Log(line)
+        Next
         Dim principal = viewContexts.FirstOrDefault(Function(c) c IsNot Nothing AndAlso c.IsPrincipal)
         If principal IsNot Nothing AndAlso principal.View IsNot Nothing Then
           docResult.PrincipalViewName = principal.View.ViewName
+          docResult.PrincipalSelectionNote = principal.View.PrincipalSelectionNote
           _principalViewName = principal.View.ViewName
-          _logger.Log("[PHASE1][PRINCIPAL] view=" & principal.View.ViewName)
+          _logger.Log("[PHASE1][PRINCIPAL] view=" & principal.View.ViewName &
+                      " note=" & If(principal.View.PrincipalSelectionNote, ""))
         End If
         Dim flatCtx = viewContexts.FirstOrDefault(Function(c) c IsNot Nothing AndAlso c.IsFlatView)
         If flatCtx IsNot Nothing AndAlso flatCtx.View IsNot Nothing Then
@@ -170,7 +176,7 @@ Namespace Phase1Dimensioning
         If Phase1PlacementPreferences.EnableViewCorridorAdjustment Then
           Phase1ViewCorridorService.AdjustViewsForAcceptedDimensions(_activeViews, acceptedDimensions, _principalViewName, _logger)
         End If
-        ' Tras acotar: PART LIST + cajetin (L/H/D desde cotas totales, espesor PSM). No alterar flujo de cotas anterior.
+        ' Tras acotar: PART LIST + cajetin (L/H/D desde cotas totales, espesor desde la pieza).
         DrawingMetadataService.TryRefreshPartListFromDraftDocument(draft, dftPath, _logger)
         _logger.Log("[PHASE1][METADATA] " & Phase1DevelopmentCheckpoint.Summary)
         draft.Save()
@@ -192,6 +198,9 @@ Namespace Phase1Dimensioning
         docResult.Messages.Add(ex.Message)
         _logger.Error("[PHASE1][FAIL] " & ex.Message)
       End Try
+
+      Dim runFinishedAt As DateTime = DateTime.UtcNow
+      docResult.ComparableRunResult = DimensioningComparisonReportWriter.FromPhase1(docResult, runStartedAt, runFinishedAt)
 
       Return docResult
     End Function
@@ -275,16 +284,9 @@ Namespace Phase1Dimensioning
             Continue For
           End If
 
-          If holeCount > 1 Then
-            Phase1DimensionDisplayHelper.TryApplyQuantityPrefix(created, holeCount, _logger, view.ViewName)
-          End If
-
           ApplyLanePlacement(created, view, laneStacks)
           Dim dimObj = TryCast(created, Dimension)
           If dimObj IsNot Nothing AndAlso FinalizeDimension(dimObj, view, attempt, protectedZones, acceptedDimensions) Then
-            If holeCount > 1 Then
-              Phase1DimensionDisplayHelper.TryApplyQuantityPrefix(dimObj, holeCount, _logger, view.ViewName)
-            End If
             duplicateRegistry.RegisterAccepted(Phase1MatrixRuleId.CircularDiameter, view.ViewName, attempt.CreatedValue)
           End If
           docResult.Attempts.Add(attempt)
@@ -528,30 +530,24 @@ Namespace Phase1Dimensioning
       Dim refVertical = Phase1ViewPlacementProfile.ResolveReferenceVerticalSpan(ctx, _viewContexts, role)
 
       Dim rectangles = SdkIntersectionTestPlanner.BuildRectangles(view.Geometry, _logger)
-      If rectangles Is Nothing OrElse rectangles.Count = 0 Then
-        AddFilteredAttempt(docResult, New Phase1DimensionAttempt With {
-          .RuleId = Phase1MatrixRuleId.SafeIntersections,
-          .RuleName = "Intersecciones seguras",
-          .ViewIndex = view.ViewIndex,
-          .ViewName = view.ViewName,
-          .RejectReason = "NO_RECTANGLE",
-          .Notes = "Sin rectangulo exterior detectado"
-        })
-        Return
-      End If
+      Dim hasRectangle = rectangles IsNot Nothing AndAlso rectangles.Count > 0
 
       If Phase1ViewPlacementProfile.ShouldCreateHorizontalTotal(role) Then
-        Dim rectH = SelectRectangleForAxis(rectangles, view, refHorizontal, refVertical, isHorizontal:=True)
+        Dim rectH = If(hasRectangle, SelectRectangleForAxis(rectangles, view, refHorizontal, refVertical, isHorizontal:=True), Nothing)
         CreateHorizontalTotal(docResult, dims, view, rectH, protectedZones, laneStacks, refHorizontal, duplicateRegistry, acceptedDimensions)
       End If
 
       If Phase1ViewPlacementProfile.ShouldCreateVerticalTotal(role) Then
-        Dim rectV = SelectRectangleForAxis(rectangles, view, refHorizontal, refVertical, isHorizontal:=False)
+        Dim rectV = If(hasRectangle, SelectRectangleForAxis(rectangles, view, refHorizontal, refVertical, isHorizontal:=False), Nothing)
         CreateVerticalTotal(docResult, dims, view, rectV, protectedZones, laneStacks, refHorizontal, refVertical, duplicateRegistry, acceptedDimensions)
       End If
 
       If Phase1ViewPlacementProfile.ShouldCreateSheetThickness(role) Then
         CreateSheetThickness(docResult, dims, view, ctx, protectedZones, laneStacks, duplicateRegistry, acceptedDimensions)
+      End If
+
+      If Not hasRectangle Then
+        _logger.Log("[PHASE1][RECT] view=" & view.ViewName & " role=" & role.ToString() & " sin rectangulo; totales por lineas exteriores si geometria lo permite")
       End If
     End Sub
 
@@ -641,24 +637,67 @@ Namespace Phase1Dimensioning
         .VerticalSpan = ComputeVerticalSpan(view)
       }
 
-      Dim ptLeft = SdkDrawingViewCoordinateTransform.TryBuildCornerPoint(view.ViewObject, rect.BottomLeft, view)
-      Dim ptRight = SdkDrawingViewCoordinateTransform.TryBuildCornerPoint(view.ViewObject, rect.BottomRight, view)
-      If Not IsTransformUsable(ptLeft) OrElse Not IsTransformUsable(ptRight) Then
-        attempt.RejectReason = "TRANSFORM_FAIL"
-        AddFilteredAttempt(docResult, attempt)
-        Return
+      Dim ptLeft As SdkSheetPointTransformResult = Nothing
+      Dim ptRight As SdkSheetPointTransformResult = Nothing
+      Dim extBottomLine As DrawingViewLineInfo = Nothing
+      Dim extLeftLine As DrawingViewLineInfo = Nothing
+      Dim extRightLine As DrawingViewLineInfo = Nothing
+      Dim useLineOnly = (rect Is Nothing)
+      Dim useBboxAnchors = False
+      Dim bboxAnchors As Phase1ExteriorTotalAnchorHelper.BboxTotalAnchors = Nothing
+
+      If useLineOnly Then
+        If Not Phase1ExteriorTotalAnchorHelper.TryBuildHorizontalExteriorAnchors(
+            view, ptLeft, ptRight, extBottomLine, extLeftLine, extRightLine) Then
+          If Phase1ExteriorTotalAnchorHelper.TryBuildHorizontalBboxAnchors(view, bboxAnchors) Then
+            ptLeft = bboxAnchors.PointA
+            ptRight = bboxAnchors.PointB
+            useBboxAnchors = True
+            attempt.Notes = If(attempt.Notes, "") & " anchors=bbox_envelope"
+          Else
+            attempt.RejectReason = "NO_EXTREME_LINES_H"
+            attempt.Notes = "Sin lineas exteriores ni envolvente bbox para total horizontal"
+            AddFilteredAttempt(docResult, attempt)
+            Return
+          End If
+        Else
+          attempt.Notes = If(attempt.Notes, "") & " anchors=exterior_lines"
+        End If
+      Else
+        ptLeft = SdkDrawingViewCoordinateTransform.TryBuildCornerPoint(view.ViewObject, rect.BottomLeft, view)
+        ptRight = SdkDrawingViewCoordinateTransform.TryBuildCornerPoint(view.ViewObject, rect.BottomRight, view)
+        If Not IsTransformUsable(ptLeft) OrElse Not IsTransformUsable(ptRight) Then
+          attempt.RejectReason = "TRANSFORM_FAIL"
+          AddFilteredAttempt(docResult, attempt)
+          Return
+        End If
       End If
 
       Dim anchorSpan = Phase1DimensionValueHelper.ComputeModelAnchorDistance(ptLeft, ptRight)
       attempt.ExpectedModelValue = ResolveExteriorSpanExpected(horizontalSpan, anchorSpan)
 
-      Dim extBottomLine As DrawingViewLineInfo = Nothing
-      Dim extLeftLine As DrawingViewLineInfo = Nothing
-      Dim extRightLine As DrawingViewLineInfo = Nothing
-      Dim useExteriorAnchors = Phase1ExteriorTotalAnchorHelper.NeedsExteriorHorizontalAnchors(view, ptLeft, ptRight, horizontalSpan)
-      If useExteriorAnchors AndAlso
-         Phase1ExteriorTotalAnchorHelper.TryBuildHorizontalExteriorAnchors(view, ptLeft, ptRight, extBottomLine, extLeftLine, extRightLine) Then
-        attempt.Notes = If(attempt.Notes, "") & " anchors=exterior_bbox"
+      Dim useExteriorAnchors = useLineOnly OrElse
+        Phase1ExteriorTotalAnchorHelper.NeedsExteriorHorizontalAnchors(view, ptLeft, ptRight, horizontalSpan)
+      If Not useLineOnly AndAlso useExteriorAnchors Then
+        ' Intento sobre puntos temporales: si falla, conservamos las esquinas del
+        ' rectangulo (ptLeft/ptRight ya validos) para no perder la cota ni provocar NRE.
+        Dim extPtLeft As SdkSheetPointTransformResult = Nothing
+        Dim extPtRight As SdkSheetPointTransformResult = Nothing
+        Dim extBottomTry As DrawingViewLineInfo = Nothing
+        Dim extLeftTry As DrawingViewLineInfo = Nothing
+        Dim extRightTry As DrawingViewLineInfo = Nothing
+        If Phase1ExteriorTotalAnchorHelper.TryBuildHorizontalExteriorAnchors(view, extPtLeft, extPtRight, extBottomTry, extLeftTry, extRightTry) Then
+          ptLeft = extPtLeft
+          ptRight = extPtRight
+          extBottomLine = extBottomTry
+          extLeftLine = extLeftTry
+          extRightLine = extRightTry
+          attempt.Notes = If(attempt.Notes, "") & " anchors=exterior_bbox"
+        Else
+          useExteriorAnchors = False
+        End If
+      ElseIf useLineOnly Then
+        useExteriorAnchors = True
       Else
         useExteriorAnchors = False
       End If
@@ -673,7 +712,14 @@ Namespace Phase1Dimensioning
         Return
       End If
 
-      If Math.Abs(ptLeft.RawY - ptRight.RawY) > Math.Max(Math.Abs(horizontalSpan) * 0.05R, 0.002R) Then
+      If Not useBboxAnchors AndAlso (ptLeft Is Nothing OrElse ptRight Is Nothing) Then
+        attempt.RejectReason = "TRANSFORM_FAIL"
+        attempt.Notes = "Anclajes H no disponibles tras intento exterior"
+        AddFilteredAttempt(docResult, attempt)
+        Return
+      End If
+
+      If Not useBboxAnchors AndAlso Math.Abs(ptLeft.RawY - ptRight.RawY) > Math.Max(Math.Abs(horizontalSpan) * 0.05R, 0.002R) Then
         attempt.RejectReason = "AXIS_ANCHOR_INVALID_H"
         attempt.Notes = "Anclajes H sin misma Y"
         AddFilteredAttempt(docResult, attempt)
@@ -682,10 +728,13 @@ Namespace Phase1Dimensioning
 
       Try
         Dim dimObj As Dimension = Nothing
-        If useExteriorAnchors AndAlso extBottomLine IsNot Nothing AndAlso extLeftLine IsNot Nothing AndAlso extRightLine IsNot Nothing Then
+        If useBboxAnchors Then
+          dimObj = TryCreateBboxTotalDimension(dims, bboxAnchors, attempt, view.ViewName & "_H_TOTAL")
+        End If
+        If dimObj Is Nothing AndAlso useExteriorAnchors AndAlso extBottomLine IsNot Nothing AndAlso extLeftLine IsNot Nothing AndAlso extRightLine IsNot Nothing Then
           dimObj = TryCreateHorizontalIntersectionDimension(dims, extBottomLine, extLeftLine, extRightLine, ptLeft, ptRight)
         End If
-        If dimObj Is Nothing Then
+        If dimObj Is Nothing AndAlso Not useLineOnly AndAlso rect IsNot Nothing Then
           dimObj = TryCreateIntersectionDimension(dims, rect, ptLeft, ptRight)
         End If
         If dimObj Is Nothing Then
@@ -727,24 +776,67 @@ Namespace Phase1Dimensioning
         .VerticalSpan = verticalSpan
       }
 
-      Dim ptBottom = SdkDrawingViewCoordinateTransform.TryBuildCornerPoint(view.ViewObject, rect.BottomLeft, view)
-      Dim ptTop = SdkDrawingViewCoordinateTransform.TryBuildCornerPoint(view.ViewObject, rect.TopLeft, view)
-      If Not IsTransformUsable(ptBottom) OrElse Not IsTransformUsable(ptTop) Then
-        attempt.RejectReason = "TRANSFORM_FAIL"
-        AddFilteredAttempt(docResult, attempt)
-        Return
+      Dim ptBottom As SdkSheetPointTransformResult = Nothing
+      Dim ptTop As SdkSheetPointTransformResult = Nothing
+      Dim extBottomLine As DrawingViewLineInfo = Nothing
+      Dim extTopLine As DrawingViewLineInfo = Nothing
+      Dim extLeftLine As DrawingViewLineInfo = Nothing
+      Dim useLineOnly = (rect Is Nothing)
+      Dim useBboxAnchors = False
+      Dim bboxAnchors As Phase1ExteriorTotalAnchorHelper.BboxTotalAnchors = Nothing
+
+      If useLineOnly Then
+        If Not Phase1ExteriorTotalAnchorHelper.TryBuildVerticalExteriorAnchors(
+            view, ptBottom, ptTop, extBottomLine, extTopLine, extLeftLine) Then
+          If Phase1ExteriorTotalAnchorHelper.TryBuildVerticalBboxAnchors(view, bboxAnchors) Then
+            ptBottom = bboxAnchors.PointA
+            ptTop = bboxAnchors.PointB
+            useBboxAnchors = True
+            attempt.Notes = If(attempt.Notes, "") & " anchors=bbox_envelope"
+          Else
+            attempt.RejectReason = "NO_EXTREME_LINES_V"
+            attempt.Notes = "Sin lineas exteriores ni envolvente bbox para total vertical"
+            AddFilteredAttempt(docResult, attempt)
+            Return
+          End If
+        Else
+          attempt.Notes = If(attempt.Notes, "") & " anchors=exterior_lines"
+        End If
+      Else
+        ptBottom = SdkDrawingViewCoordinateTransform.TryBuildCornerPoint(view.ViewObject, rect.BottomLeft, view)
+        ptTop = SdkDrawingViewCoordinateTransform.TryBuildCornerPoint(view.ViewObject, rect.TopLeft, view)
+        If Not IsTransformUsable(ptBottom) OrElse Not IsTransformUsable(ptTop) Then
+          attempt.RejectReason = "TRANSFORM_FAIL"
+          AddFilteredAttempt(docResult, attempt)
+          Return
+        End If
       End If
 
       Dim anchorSpan = Phase1DimensionValueHelper.ComputeModelAnchorDistance(ptBottom, ptTop)
       attempt.ExpectedModelValue = ResolveExteriorSpanExpected(verticalSpan, anchorSpan)
 
-      Dim extBottomLine As DrawingViewLineInfo = Nothing
-      Dim extTopLine As DrawingViewLineInfo = Nothing
-      Dim extLeftLine As DrawingViewLineInfo = Nothing
-      Dim useExteriorAnchors = Phase1ExteriorTotalAnchorHelper.NeedsExteriorVerticalAnchors(view, ptBottom, ptTop, verticalSpan)
-      If useExteriorAnchors AndAlso
-         Phase1ExteriorTotalAnchorHelper.TryBuildVerticalExteriorAnchors(view, ptBottom, ptTop, extBottomLine, extTopLine, extLeftLine) Then
-        attempt.Notes = If(attempt.Notes, "") & " anchors=exterior_bbox"
+      Dim useExteriorAnchors = useLineOnly OrElse
+        Phase1ExteriorTotalAnchorHelper.NeedsExteriorVerticalAnchors(view, ptBottom, ptTop, verticalSpan)
+      If Not useLineOnly AndAlso useExteriorAnchors Then
+        ' Intento sobre puntos temporales: si falla, conservamos las esquinas del
+        ' rectangulo (ptBottom/ptTop ya validos) para no perder la cota ni provocar NRE.
+        Dim extPtBottom As SdkSheetPointTransformResult = Nothing
+        Dim extPtTop As SdkSheetPointTransformResult = Nothing
+        Dim extBottomTry As DrawingViewLineInfo = Nothing
+        Dim extTopTry As DrawingViewLineInfo = Nothing
+        Dim extLeftTry As DrawingViewLineInfo = Nothing
+        If Phase1ExteriorTotalAnchorHelper.TryBuildVerticalExteriorAnchors(view, extPtBottom, extPtTop, extBottomTry, extTopTry, extLeftTry) Then
+          ptBottom = extPtBottom
+          ptTop = extPtTop
+          extBottomLine = extBottomTry
+          extTopLine = extTopTry
+          extLeftLine = extLeftTry
+          attempt.Notes = If(attempt.Notes, "") & " anchors=exterior_bbox"
+        Else
+          useExteriorAnchors = False
+        End If
+      ElseIf useLineOnly Then
+        useExteriorAnchors = True
       Else
         useExteriorAnchors = False
       End If
@@ -759,7 +851,14 @@ Namespace Phase1Dimensioning
         Return
       End If
 
-      If Math.Abs(ptBottom.RawX - ptTop.RawX) > Math.Max(Math.Abs(verticalSpan) * 0.05R, 0.002R) Then
+      If Not useBboxAnchors AndAlso (ptBottom Is Nothing OrElse ptTop Is Nothing) Then
+        attempt.RejectReason = "TRANSFORM_FAIL"
+        attempt.Notes = "Anclajes V no disponibles tras intento exterior"
+        AddFilteredAttempt(docResult, attempt)
+        Return
+      End If
+
+      If Not useBboxAnchors AndAlso Math.Abs(ptBottom.RawX - ptTop.RawX) > Math.Max(Math.Abs(verticalSpan) * 0.05R, 0.002R) Then
         attempt.RejectReason = "AXIS_ANCHOR_INVALID_V"
         attempt.Notes = "Anclajes V sin misma X"
         AddFilteredAttempt(docResult, attempt)
@@ -768,10 +867,13 @@ Namespace Phase1Dimensioning
 
       Try
         Dim dimObj As Dimension = Nothing
-        If useExteriorAnchors AndAlso extBottomLine IsNot Nothing AndAlso extTopLine IsNot Nothing AndAlso extLeftLine IsNot Nothing Then
+        If useBboxAnchors Then
+          dimObj = TryCreateBboxTotalDimension(dims, bboxAnchors, attempt, view.ViewName & "_V_TOTAL")
+        End If
+        If dimObj Is Nothing AndAlso useExteriorAnchors AndAlso extBottomLine IsNot Nothing AndAlso extTopLine IsNot Nothing AndAlso extLeftLine IsNot Nothing Then
           dimObj = TryCreateVerticalIntersectionDimension(dims, extBottomLine, extTopLine, extLeftLine, ptBottom, ptTop)
         End If
-        If dimObj Is Nothing Then
+        If dimObj Is Nothing AndAlso Not useLineOnly AndAlso rect IsNot Nothing Then
           dimObj = TryCreateVerticalIntersectionDimension(dims, rect, ptBottom, ptTop)
         End If
         If dimObj Is Nothing Then
@@ -831,6 +933,30 @@ Namespace Phase1Dimensioning
                                        acceptedDimensions As IList(Of Dimension)) As Boolean
       Return Phase1DimensionAcceptanceGate.EvaluateAndFinalize(
           dimObj, view, attempt, protectedZones, _logger, acceptedDimensions, _activeViews, _principalViewName, _viewContexts)
+    End Function
+
+    Private Function TryCreateBboxTotalDimension(dims As Dimensions,
+                                                 anchors As Phase1ExteriorTotalAnchorHelper.BboxTotalAnchors,
+                                                 attempt As Phase1DimensionAttempt,
+                                                 label As String) As Dimension
+      If dims Is Nothing OrElse anchors Is Nothing OrElse
+         anchors.ObjectA Is Nothing OrElse anchors.ObjectB Is Nothing OrElse
+         anchors.PointA Is Nothing OrElse anchors.PointB Is Nothing Then
+        Return Nothing
+      End If
+
+      Dim created As Object = Nothing
+      Dim methodUsed As String = Nothing
+      If Not DimensionPlacementService.TryAddDistanceBetweenObjectsGeneric(
+          dims, anchors.ObjectA, anchors.ObjectB,
+          anchors.PointA.SheetX, anchors.PointA.SheetY,
+          anchors.PointB.SheetX, anchors.PointB.SheetY,
+          _logger, "PHASE1_BBOX_TOTAL_" & label, preferKeyPoints:=False, created, methodUsed) Then
+        Return Nothing
+      End If
+
+      attempt.MethodName = If(String.IsNullOrWhiteSpace(methodUsed), "AddDistanceBetweenObjects", methodUsed)
+      Return TryCast(created, Dimension)
     End Function
 
     Private Shared Function TryCreateIntersectionDimension(dims As Dimensions,
@@ -934,8 +1060,6 @@ Namespace Phase1Dimensioning
           .ViewObject = viewObj,
           .Geometry = geom,
           .ScaleFactor = scaleFactor,
-          .IsDimensionable = geom IsNot Nothing AndAlso Not isIsometric,
-          .IsIsometric = isIsometric,
           .ViewType = MapViewType(classified)
         }
 
@@ -948,6 +1072,15 @@ Namespace Phase1Dimensioning
           info.GeometryElementCount = info.Lines + info.Circles + info.Arcs
           PopulateViewCoordinateMetadata(info, geom, scaleFactor)
         End If
+
+        If isIsometric AndAlso Phase1DimensionViewPolicy.ShouldTreatAsOrthographicFace(info) Then
+          isIsometric = False
+          info.ViewType = "Primary"
+          _logger.Log("[PHASE1][VIEW_RECLASS] view=" & viewName & " iso->cara agujeros=" & info.Circles.ToString(CultureInfo.InvariantCulture))
+        End If
+
+        info.IsIsometric = isIsometric
+        info.IsDimensionable = geom IsNot Nothing AndAlso Not isIsometric
 
         result.Add(info)
       Next

@@ -75,9 +75,9 @@ Namespace GeometryStudy
             End If
 
             Try
-                result.DftPath = MasterOutputPathService.CopySourceToSession(dftPath)
+                result.DftPath = dftPath
                 result.SequenceNumber = 0
-                _logger.Log("[INTERSECT][DFT_COPY] -> " & result.DftPath)
+                _logger.Log("[INTERSECT][DFT] lectura in situ=" & result.DftPath)
             Catch ex As Exception
                 result.Notes.Add("DFT_COPY_FAIL: " & ex.Message)
                 Return result

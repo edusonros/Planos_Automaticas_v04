@@ -19,8 +19,10 @@ Public NotInheritable Class PartsListPropertyTextWriter
                                                      draftDoc As Object,
                                                      data As DrawingMetadataInput,
                                                      logger As AppLogger) As Integer
-        If draftDoc Is Nothing OrElse modelDoc Is Nothing OrElse data Is Nothing Then Return 0
+        If draftDoc Is Nothing OrElse data Is Nothing Then Return 0
+        If modelDoc Is Nothing Then modelDoc = draftDoc
 
+        Dim payload As DrawingMetadataInput = BuildPropertyTextPayload(data)
         Dim lists As Object = TryGetDraftPartsLists(draftDoc)
         Dim count As Integer = 0
         If lists IsNot Nothing Then
@@ -31,15 +33,27 @@ Public NotInheritable Class PartsListPropertyTextWriter
         For i As Integer = 1 To count
             Dim partList As Object = SolidEdgeMetadataPropertyHelper.GetCollectionItem(lists, i)
             If partList Is Nothing Then Continue For
-            written += ApplyColumnPropertyTextsToModel(modelDoc, partList, data, logger)
+            written += ApplyColumnPropertyTextsToModel(modelDoc, partList, payload, logger)
         Next
 
         If written <= 0 Then
             logger?.Log("[METADATA][PARTLIST][PROP_TEXT] Sin columnas PropertyText; plantilla CADEBRO por defecto.")
-            written = ApplyFallbackCadebroPropertyTextsToModel(modelDoc, data, logger)
+            written = ApplyFallbackCadebroPropertyTextsToModel(modelDoc, payload, logger)
         End If
 
         Return written
+    End Function
+
+    Private Shared Function BuildPropertyTextPayload(data As DrawingMetadataInput) As DrawingMetadataInput
+        If data Is Nothing Then Return New DrawingMetadataInput()
+        Dim payload As DrawingMetadataInput = data.CloneShallow()
+        payload.EnsurePartListRowsFromSingleFields()
+        If payload.PartListRows Is Nothing OrElse payload.PartListRows.Count = 0 Then Return payload
+
+        Dim preservedTitulo As String = If(payload.Titulo, String.Empty)
+        payload.PartListRows(0).CopyToDrawingMetadataInput(payload)
+        payload.Titulo = preservedTitulo
+        Return payload
     End Function
 
     Private Shared Function ApplyFallbackCadebroPropertyTextsToModel(modelDoc As Object,

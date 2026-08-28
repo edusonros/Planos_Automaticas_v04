@@ -1103,12 +1103,18 @@ Namespace DimensioningCore
             End If
 
             If plan.References.FoldOuterLeftRef IsNot Nothing AndAlso plan.References.PatternRightRef IsNot Nothing Then
-                AddPlannedDim(plan, "ContourOuterH_915", "ContourH", "H", "FoldOuterLeftRef", "PatternRightRef",
-                              plan.References.FoldOuterLeftRef.RawCoordinate, plan.Symmetry.AxisY, plan.References.PatternRightRef.RawCoordinate, plan.Symmetry.AxisY,
-                              Math.Abs(plan.References.PatternRightRef.RawCoordinate - plan.References.FoldOuterLeftRef.RawCoordinate),
-                              (plan.References.FoldOuterLeftRef.SheetCoordinate + plan.References.PatternRightRef.SheetCoordinate) / 2.0R,
-                              chainY + plan.PlacementLevels.TotalDimOffsetFromChainSheet * 2.0R,
-                              New HoleInfo() {}, {plan.References.FoldOuterLeftRef, plan.References.PatternRightRef}, "Dimensions.AddDistanceBetweenObjects")
+                Dim contourHDuplicatesTotal = SameRawCoordinate(plan.References.FoldOuterLeftRef, plan.References.TotalLeftRef) AndAlso
+                                              SameRawCoordinate(plan.References.PatternRightRef, plan.References.TotalRightRef)
+                If contourHDuplicatesTotal Then
+                    Log("[DIMPATTERN][PLAN][SKIP] name=ContourOuterH_915 reason=same_span_as_TotalPatternH")
+                Else
+                    AddPlannedDim(plan, "ContourOuterH_915", "ContourH", "H", "FoldOuterLeftRef", "PatternRightRef",
+                                  plan.References.FoldOuterLeftRef.RawCoordinate, plan.Symmetry.AxisY, plan.References.PatternRightRef.RawCoordinate, plan.Symmetry.AxisY,
+                                  Math.Abs(plan.References.PatternRightRef.RawCoordinate - plan.References.FoldOuterLeftRef.RawCoordinate),
+                                  (plan.References.FoldOuterLeftRef.SheetCoordinate + plan.References.PatternRightRef.SheetCoordinate) / 2.0R,
+                                  chainY + plan.PlacementLevels.TotalDimOffsetFromChainSheet * 2.0R,
+                                  New HoleInfo() {}, {plan.References.FoldOuterLeftRef, plan.References.PatternRightRef}, "Dimensions.AddDistanceBetweenObjects")
+                End If
             End If
 
             If plan.References.FoldBodyLeftRef IsNot Nothing AndAlso plan.References.PatternRightRef IsNot Nothing Then
@@ -1130,13 +1136,19 @@ Namespace DimensioningCore
             End If
 
             If plan.References.BodyTopRef IsNot Nothing AndAlso plan.References.BodyBottomRef IsNot Nothing AndAlso plan.References.PatternLeftRef IsNot Nothing Then
-                Dim chainX = plan.References.PatternLeftRef.SheetCoordinate - plan.PlacementLevels.YDimLeftOffsetSheet
-                AddPlannedDim(plan, "BodyHeightV_357", "ContourV", "V", "BodyTopRef", "BodyBottomRef",
-                              plan.Symmetry.AxisX, plan.References.BodyTopRef.RawCoordinate, plan.Symmetry.AxisX, plan.References.BodyBottomRef.RawCoordinate,
-                              Math.Abs(plan.References.BodyTopRef.RawCoordinate - plan.References.BodyBottomRef.RawCoordinate),
-                              chainX - plan.PlacementLevels.TotalDimOffsetFromChainSheet * 0.45R,
-                              (plan.References.BodyTopRef.SheetCoordinate + plan.References.BodyBottomRef.SheetCoordinate) / 2.0R,
-                              New HoleInfo() {}, {plan.References.BodyTopRef, plan.References.BodyBottomRef}, "Dimensions.AddDistanceBetweenObjects")
+                Dim bodyVDuplicatesTotal = SameRawCoordinate(plan.References.BodyTopRef, plan.References.TotalTopRef) AndAlso
+                                           SameRawCoordinate(plan.References.BodyBottomRef, plan.References.TotalBottomRef)
+                If bodyVDuplicatesTotal Then
+                    Log("[DIMPATTERN][PLAN][SKIP] name=BodyHeightV_357 reason=same_span_as_TotalPatternV")
+                Else
+                    Dim chainX = plan.References.PatternLeftRef.SheetCoordinate - plan.PlacementLevels.YDimLeftOffsetSheet
+                    AddPlannedDim(plan, "BodyHeightV_357", "ContourV", "V", "BodyTopRef", "BodyBottomRef",
+                                  plan.Symmetry.AxisX, plan.References.BodyTopRef.RawCoordinate, plan.Symmetry.AxisX, plan.References.BodyBottomRef.RawCoordinate,
+                                  Math.Abs(plan.References.BodyTopRef.RawCoordinate - plan.References.BodyBottomRef.RawCoordinate),
+                                  chainX - plan.PlacementLevels.TotalDimOffsetFromChainSheet * 0.45R,
+                                  (plan.References.BodyTopRef.SheetCoordinate + plan.References.BodyBottomRef.SheetCoordinate) / 2.0R,
+                                  New HoleInfo() {}, {plan.References.BodyTopRef, plan.References.BodyBottomRef}, "Dimensions.AddDistanceBetweenObjects")
+                End If
             End If
 
             If plan.References.FoldTopRef IsNot Nothing AndAlso plan.References.FoldBottomRef IsNot Nothing AndAlso plan.References.PatternRightRef IsNot Nothing Then
@@ -1148,6 +1160,11 @@ Namespace DimensioningCore
                               New HoleInfo() {}, {plan.References.FoldTopRef, plan.References.FoldBottomRef}, "Dimensions.AddDistanceBetweenObjects")
             End If
         End Sub
+
+        Private Function SameRawCoordinate(a As PatternReferenceCandidate, b As PatternReferenceCandidate) As Boolean
+            If a Is Nothing OrElse b Is Nothing Then Return False
+            Return Math.Abs(a.RawCoordinate - b.RawCoordinate) <= ValueTolerance
+        End Function
 
         Private Sub AddXDimensionForColumn(plan As HolePatternDimensionPlan, col As HoleColumn, name As String)
             If col Is Nothing OrElse col.HolesSortedByY.Count = 0 Then Return
@@ -1397,7 +1414,9 @@ Namespace DimensioningCore
                 c.SafeToDraw = c.InsideSheet AndAlso c.NearView
                 c.GuardMessage = If(c.SafeToDraw, "ok", "centerline_outside_safe_zone")
                 allSafe = allSafe AndAlso c.SafeToDraw
-                Log("[DIMPATTERN][GUARD][CENTERLINE] name=" & c.Name & " insideSheet=" & c.InsideSheet.ToString() & " nearView=" & c.NearView.ToString() & " safe=" & c.SafeToDraw.ToString())
+                If Not c.SafeToDraw Then
+                    Log("[DIMPATTERN][GUARD][CENTERLINE] name=" & c.Name & " insideSheet=" & c.InsideSheet.ToString() & " nearView=" & c.NearView.ToString() & " safe=False")
+                End If
             Next
             For Each a In plan.PlannedAnnotations
                 If a Is Nothing Then Continue For
@@ -1406,7 +1425,9 @@ Namespace DimensioningCore
                 a.SafeToDraw = a.InsideSheet AndAlso a.NearView
                 a.GuardMessage = If(a.SafeToDraw, "ok", "annotation_outside_safe_zone")
                 allSafe = allSafe AndAlso a.SafeToDraw
-                Log("[DIMPATTERN][GUARD][NOTE] text=""" & a.Text & """ insideSheet=" & a.InsideSheet.ToString() & " nearView=" & a.NearView.ToString() & " safe=" & a.SafeToDraw.ToString())
+                If Not a.SafeToDraw Then
+                    Log("[DIMPATTERN][GUARD][NOTE] text=""" & a.Text & """ insideSheet=" & a.InsideSheet.ToString() & " nearView=" & a.NearView.ToString() & " safe=False")
+                End If
             Next
             For Each dia In plan.PlannedDiameterDimensions
                 If dia Is Nothing OrElse dia.TargetHole Is Nothing Then Continue For
@@ -1419,11 +1440,13 @@ Namespace DimensioningCore
                 dia.SafeToDraw = dia.InsideSheet AndAlso dia.NearView AndAlso dia.ExpectedValueRaw > ValueTolerance
                 dia.GuardMessage = If(dia.SafeToDraw, "ok", "diameter_dimension_outside_safe_zone")
                 allSafe = allSafe AndAlso dia.SafeToDraw
-                Log("[DIMPATTERN][GUARD][DIAM] name=" & dia.Name &
-                    " insideSheet=" & dia.InsideSheet.ToString() &
-                    " nearView=" & dia.NearView.ToString() &
-                    " expected=" & Fmt(dia.ExpectedValueRaw) &
-                    " safe=" & dia.SafeToDraw.ToString())
+                If Not dia.SafeToDraw Then
+                    Log("[DIMPATTERN][GUARD][DIAM] name=" & dia.Name &
+                        " insideSheet=" & dia.InsideSheet.ToString() &
+                        " nearView=" & dia.NearView.ToString() &
+                        " expected=" & Fmt(dia.ExpectedValueRaw) &
+                        " safe=False")
+                End If
             Next
             For Each d In plan.PlannedDimensions
                 If d Is Nothing OrElse String.Equals(d.DimType, "ExistingTotal", StringComparison.OrdinalIgnoreCase) Then Continue For
@@ -1434,12 +1457,14 @@ Namespace DimensioningCore
                 d.SafeToDraw = d.InsideSheet AndAlso d.NearView AndAlso endpointsDistinct
                 d.GuardMessage = If(d.SafeToDraw, "ok", If(Not endpointsDistinct, "dimension_sheet_endpoints_collapsed", "dimension_outside_safe_zone"))
                 allSafe = allSafe AndAlso d.SafeToDraw
-                Log("[DIMPATTERN][GUARD][DIM] name=" & d.Name &
-                    " insideSheet=" & d.InsideSheet.ToString() &
-                    " nearView=" & d.NearView.ToString() &
-                    " endpointsDistinct=" & endpointsDistinct.ToString() &
-                    " sheetSpan=" & Fmt(sheetSpan) &
-                    " safe=" & d.SafeToDraw.ToString())
+                If Not d.SafeToDraw Then
+                    Log("[DIMPATTERN][GUARD][DIM] name=" & d.Name &
+                        " insideSheet=" & d.InsideSheet.ToString() &
+                        " nearView=" & d.NearView.ToString() &
+                        " endpointsDistinct=" & endpointsDistinct.ToString() &
+                        " sheetSpan=" & Fmt(sheetSpan) &
+                        " safe=False")
+                End If
             Next
             plan.AllPlannedGeometrySafe = allSafe
             Log("[DIMPATTERN][GUARD][SUMMARY] allPlannedGeometrySafe=" & allSafe.ToString())
@@ -1692,7 +1717,7 @@ Namespace DimensioningCore
                 Log("[DIMPATTERN][CREATE][BLOCKED] reason=planned_geometry_not_safe allPlannedGeometrySafe=False")
                 Return
             End If
-            Log("[DIMPATTERN][CREATE][UNBLOCKED] reason=probe_validated_aux_scaled_sheet_line")
+            Log("[DIMPATTERN][CREATE][UNBLOCKED] reason=planned_geometry_safe")
             If plan.PatternType = HolePatternType.IrregularPattern OrElse plan.PatternType = HolePatternType.MixedPattern OrElse plan.PatternType = HolePatternType.NoHoles Then
                 result.FailedCount += 1
                 Log("[DIMPATTERN][FALLBACK] type=" & plan.PatternType.ToString() & " action=preview_only")
@@ -2597,9 +2622,7 @@ Namespace DimensioningCore
             Dim isCircle1 = IsViewCircleObject(obj1)
             Dim isCircle2 = IsViewCircleObject(obj2)
 
-            Log("[DIMPATTERN][ADBO_SDK_DOC_FOUND] docs=Dimensions~AddDistanceBetweenObjects.html;Dimensions~AddDistanceBetweenObjectsEX.html keyPointTrue=extract_keypoint circle=True_center line=True_keypoint proximityPoints=True")
             Log("[DIMPATTERN][ADBO_SIGNATURE_SELECTED] name=" & If(pd Is Nothing, "", pd.Name) & " method=AddDistanceBetweenObjects")
-            Log("[DIMPATTERN][ADBO_EXPECTED_PARAMETER_TYPES] Object1=Object x1/y1/z1=Double keyPoint1=Boolean Object2=Object x2/y2/z2=Double keyPoint2=Boolean")
 
             If isCircle1 AndAlso isCircle2 Then
                 AddReferenceKeyPointAttempt(attempts, True, True, "sdk_circle_center_to_circle_center")
@@ -2954,39 +2977,18 @@ Namespace DimensioningCore
             If dims Is Nothing OrElse pd Is Nothing Then Return -1
             If Not IsLinearHorizontalOrVerticalDimension(pd) Then Return -1
 
-            Log("[DIMPATTERN][DIM_ORIENTATION_SDK_DOC_FOUND] property=Dimensions.AxisMode;Dimension.MeasurementAxisEx enum=DimAxisModeConstants Default=1:HorizontalVertical Implied=2:ByTwoPoints")
-            Log("[DIMPATTERN][DIM_STYLE_ORIENTATION_CHECK] name=" & pd.Name &
-                " style=" & PreferredPatternDimensionStyleName &
-                " result=not_found_in_DimStyle_or_DimensionStyle_docs")
-            Log("[DIMPATTERN][DIM_STYLE_ORIENTATION_NOT_SUPPORTED] name=" & pd.Name &
-                " style=" & PreferredPatternDimensionStyleName &
-                " property=AxisMode/MeasurementAxisEx")
-            Log("[DIMPATTERN][DIM_INDIVIDUAL_ORIENTATION_REQUIRED] name=" & pd.Name &
-                " target=HorizontalVertical")
-
             Try
                 Dim currentValue = ReadComIntegerProperty(dims, "AxisMode")
-                Log("[DIMPATTERN][DIM_ORIENTATION_CURRENT] name=" & pd.Name &
-                    " scope=Dimensions.AxisMode value=" & AxisModeToLogName(currentValue))
-                Log("[DIMPATTERN][DIM_ORIENTATION_APPLY_TRY] name=" & pd.Name &
-                    " scope=Dimensions.AxisMode target=HorizontalVertical")
                 CallByName(dims, "AxisMode", CallType.Let, DimAxisModeDefaultHorizontalVertical)
                 Dim afterValue = ReadComIntegerProperty(dims, "AxisMode")
-                If afterValue = DimAxisModeDefaultHorizontalVertical OrElse afterValue < 0 Then
-                    Log("[DIMPATTERN][DIM_ORIENTATION_APPLY_OK] name=" & pd.Name &
-                        " scope=Dimensions.AxisMode target=HorizontalVertical")
-                Else
+                If afterValue >= 0 AndAlso afterValue <> DimAxisModeDefaultHorizontalVertical Then
                     Log("[DIMPATTERN][DIM_ORIENTATION_APPLY_FAIL] name=" & pd.Name &
                         " scope=Dimensions.AxisMode target=HorizontalVertical after=" & AxisModeToLogName(afterValue))
                 End If
-                Log("[DIMPATTERN][DIM_ORIENTATION_AFTER] name=" & pd.Name &
-                    " scope=Dimensions.AxisMode value=" & AxisModeToLogName(afterValue))
                 Return currentValue
             Catch ex As Exception
                 Log("[DIMPATTERN][DIM_ORIENTATION_APPLY_FAIL] name=" & pd.Name &
                     " scope=Dimensions.AxisMode target=HorizontalVertical message=" & OneLine(ex.Message))
-                Log("[DIMPATTERN][DIM_ORIENTATION_FALLBACK] name=" & pd.Name &
-                    " fallback=Dimension.MeasurementAxisEx_after_create")
                 Return -1
             End Try
         End Function
@@ -2995,12 +2997,7 @@ Namespace DimensioningCore
             If dims Is Nothing OrElse previousAxisMode < 0 Then Return
             Dim dimName = If(pd Is Nothing, "", pd.Name)
             Try
-                Log("[DIMPATTERN][DIM_ORIENTATION_RESTORE_TRY] name=" & dimName &
-                    " scope=Dimensions.AxisMode target=" & AxisModeToLogName(previousAxisMode))
                 CallByName(dims, "AxisMode", CallType.Let, previousAxisMode)
-                Dim afterRestore = ReadComIntegerProperty(dims, "AxisMode")
-                Log("[DIMPATTERN][DIM_ORIENTATION_RESTORE_AFTER] name=" & dimName &
-                    " scope=Dimensions.AxisMode value=" & AxisModeToLogName(afterRestore))
             Catch ex As Exception
                 Log("[DIMPATTERN][DIM_ORIENTATION_RESTORE_FAIL] name=" & dimName &
                     " scope=Dimensions.AxisMode target=" & AxisModeToLogName(previousAxisMode) &
@@ -3013,29 +3010,18 @@ Namespace DimensioningCore
             If Not IsLinearHorizontalOrVerticalDimension(pd) Then Return
 
             Try
-                Dim currentValue = ReadComIntegerProperty(dimObj, "MeasurementAxisEx")
-                Log("[DIMPATTERN][DIM_ORIENTATION_CURRENT] name=" & pd.Name &
-                    " scope=Dimension.MeasurementAxisEx value=" & AxisModeToLogName(currentValue))
-                Log("[DIMPATTERN][DIM_ORIENTATION_APPLY_TRY] name=" & pd.Name &
-                    " scope=Dimension.MeasurementAxisEx target=HorizontalVertical")
                 CallByName(dimObj, "MeasurementAxisEx", CallType.Let, DimAxisModeDefaultHorizontalVertical)
                 Dim afterValue = ReadComIntegerProperty(dimObj, "MeasurementAxisEx")
                 If afterValue = DimAxisModeDefaultHorizontalVertical OrElse afterValue < 0 Then
-                    Log("[DIMPATTERN][DIM_ORIENTATION_APPLY_OK] name=" & pd.Name &
-                        " scope=Dimension.MeasurementAxisEx target=HorizontalVertical")
                     LogDimensionLayoutPolicy(pd, True)
                 Else
                     Log("[DIMPATTERN][DIM_ORIENTATION_APPLY_FAIL] name=" & pd.Name &
                         " scope=Dimension.MeasurementAxisEx target=HorizontalVertical after=" & AxisModeToLogName(afterValue))
                     LogDimensionLayoutPolicy(pd, False)
                 End If
-                Log("[DIMPATTERN][DIM_ORIENTATION_AFTER] name=" & pd.Name &
-                    " scope=Dimension.MeasurementAxisEx value=" & AxisModeToLogName(afterValue))
             Catch ex As Exception
                 Log("[DIMPATTERN][DIM_ORIENTATION_APPLY_FAIL] name=" & pd.Name &
                     " scope=Dimension.MeasurementAxisEx target=HorizontalVertical message=" & OneLine(ex.Message))
-                Log("[DIMPATTERN][DIM_ORIENTATION_FALLBACK] name=" & pd.Name &
-                    " fallback=keep_created_dimension_if_value_and_visual_validation_pass")
                 LogDimensionLayoutPolicy(pd, False)
             End Try
         End Sub
@@ -3169,8 +3155,6 @@ Namespace DimensioningCore
             Dim isCircle1 = IsViewCircleObject(fromGraphic)
             Dim isCircle2 = IsViewCircleObject(toGraphic)
             Dim name = If(pd Is Nothing, "", pd.Name)
-
-            Log("[DIMPATTERN][ADBO_SDK_DOC_FOUND] docs=Dimensions~AddDistanceBetweenObjects.html;Dimensions~AddDistanceBetweenObjectsEX.html;DrawingView~GetReferenceToGraphicMember2.html;DVLine2d~Reference.html;DVCircle2d~Reference.html keyPointTrue=extract_keypoint circle=True_center objectFalse=tangent_or_object proximityPoints=True")
 
             If isLine1 AndAlso isLine2 Then
                 AddRobustAttempt(attempts, "sdk_line_line_object_object", False, False, False, False, False, "AddDistanceBetweenObjects")
@@ -3614,18 +3598,16 @@ Namespace DimensioningCore
             Dim firstError As String = ""
             Try
                 referenceObj = CallByName(dv, "GetReferenceToGraphicMember2", CallType.Method, graphicMember)
-            Catch
-                Try
-                    referenceObj = CallByName(dv, "GetReferenceToGraphicMember2", CallType.Get, graphicMember)
-                Catch ex As Exception
-                    firstError = OneLine(ex.Message)
-                    Log("[DIMPATTERN][APPLY][DIM][REF_FAIL] name=" & dimName &
-                        " endpoint=" & endpointName &
-                        " method=GetReferenceToGraphicMember2" &
-                        " message=" & firstError)
-                End Try
+            Catch ex As Exception
+                firstError = OneLine(ex.Message)
+                Log("[DIMPATTERN][APPLY][DIM][REF_FAIL] name=" & dimName &
+                    " endpoint=" & endpointName &
+                    " method=GetReferenceToGraphicMember2" &
+                    " message=" & firstError)
             End Try
-            If referenceObj Is Nothing Then
+            ' DVLine2d/DVCircle2d/DVArc2d.Reference often returns COM E_POINTER (0x80004003).
+            ' Calling it only produces a first-chance NullReferenceException in the debugger.
+            If referenceObj Is Nothing AndAlso Not IsDrawingViewGeometryMember(graphicMember) Then
                 Try
                     Log("[DIMPATTERN][APPLY][DIM][REF_FALLBACK_TRY] name=" & dimName &
                         " endpoint=" & endpointName &
@@ -3643,6 +3625,11 @@ Namespace DimensioningCore
                         " route=graphicMember.Reference" &
                         " message=" & OneLine(ex.Message))
                 End Try
+            ElseIf referenceObj Is Nothing Then
+                Log("[DIMPATTERN][APPLY][DIM][REF_FALLBACK_SKIP] name=" & dimName &
+                    " endpoint=" & endpointName &
+                    " route=graphicMember.Reference" &
+                    " reason=dv_geometry_reference_epointer")
             End If
             If referenceObj Is Nothing Then
                 If IsFlatPatternLineDirectReferenceUnsupported(graphicMember) Then
@@ -3665,6 +3652,17 @@ Namespace DimensioningCore
                 " graphicType=" & If(graphicMember Is Nothing, "Nothing", TypeName(graphicMember)) &
                 " referenceType=" & If(referenceObj Is Nothing, "Nothing", TypeName(referenceObj)))
             Return referenceObj IsNot Nothing
+        End Function
+
+        Private Shared Function IsDrawingViewGeometryMember(graphicMember As Object) As Boolean
+            If graphicMember Is Nothing Then Return False
+            If TypeOf graphicMember Is DVLine2d OrElse
+               TypeOf graphicMember Is DVCircle2d OrElse
+               TypeOf graphicMember Is DVArc2d Then
+                Return True
+            End If
+            Dim typeNameText As String = TypeName(graphicMember)
+            Return typeNameText.StartsWith("DV", StringComparison.OrdinalIgnoreCase)
         End Function
 
         Private Function IsFlatPatternLineDirectReferenceUnsupported(graphicMember As Object) As Boolean
@@ -4052,35 +4050,16 @@ Namespace DimensioningCore
         Private Function TryApplyPatternStyleToDimensionsCollection(dims As Dimensions,
                                                                     resolvedStyle As Object,
                                                                     requestedStyleName As String) As Boolean
-            Log("[DIMPATTERN][STYLE_SDK_DOC_FOUND] Dimension.Style=DimStyle Dimensions.Style=DimensionStyle DraftDocument.DimensionStyles.Item=DimensionStyle")
-            Log("[DIMPATTERN][STYLE_APPLY_MODE] mode=apply_dimensionstyle_to_dimensions_collection")
             If dims Is Nothing OrElse resolvedStyle Is Nothing Then
-                Log("[DIMPATTERN][STYLE_COLLECTION_APPLY_FAIL] style=" & If(requestedStyleName, "") & " reason=missing_dimensions_or_style")
                 Return False
             End If
 
-            Dim actualType = TypeName(resolvedStyle)
-            Log("[DIMPATTERN][STYLE_APPLY_EXPECTED_TYPE] target=Dimensions.Style expected=DimensionStyle actual=" & actualType)
             Try
-                Log("[DIMPATTERN][STYLE_COLLECTION_APPLY_TRY] style=" & If(requestedStyleName, "") & " route=Dimensions.Style(Set)")
-                CallByName(dims, "Style", CallType.Set, resolvedStyle)
-                Log("[DIMPATTERN][STYLE_COLLECTION_APPLY_OK] style=" & If(requestedStyleName, "") & " route=Set actualType=" & actualType)
+                CallByName(dims, "Style", CallType.Let, resolvedStyle)
+                Log("[DIMPATTERN][STYLE_COLLECTION_APPLY_OK] style=" & If(requestedStyleName, "") & " route=Let actualType=" & TypeName(resolvedStyle))
                 Return True
             Catch ex As Exception
-                Log("[DIMPATTERN][STYLE_COLLECTION_APPLY_FAIL] style=" & If(requestedStyleName, "") & " route=Set expected=DimensionStyle actual=" & actualType & " message=" & OneLine(ex.Message))
-                Try
-                    Log("[DIMPATTERN][STYLE_COLLECTION_APPLY_TRY] style=" & If(requestedStyleName, "") & " route=Dimensions.Style(Let)")
-                    CallByName(dims, "Style", CallType.Let, resolvedStyle)
-                    Log("[DIMPATTERN][STYLE_COLLECTION_APPLY_OK] style=" & If(requestedStyleName, "") & " route=Let actualType=" & actualType)
-                    Return True
-                Catch ex2 As Exception
-                    Dim msg = OneLine(ex2.Message)
-                    Log("[DIMPATTERN][STYLE_COLLECTION_APPLY_FAIL] style=" & If(requestedStyleName, "") & " route=Let expected=DimensionStyle actual=" & actualType & " message=" & msg)
-                    If msg.IndexOf("DISP_E_TYPEMISMATCH", StringComparison.OrdinalIgnoreCase) >= 0 OrElse
-                       msg.IndexOf("tipos no coinciden", StringComparison.OrdinalIgnoreCase) >= 0 Then
-                        Log("[DIMPATTERN][STYLE_APPLY_FAILED_TYPEMISMATCH] target=Dimensions.Style expected=DimensionStyle actual=" & actualType & " sdk=SolidEdgeFrameworkSupport~Dimensions~Style.html")
-                    End If
-                End Try
+                Log("[DIMPATTERN][STYLE_COLLECTION_APPLY_FAIL] style=" & If(requestedStyleName, "") & " route=Let expected=DimensionStyle actual=" & TypeName(resolvedStyle) & " message=" & OneLine(ex.Message))
                 Return False
             End Try
         End Function
@@ -4407,22 +4386,59 @@ Namespace DimensioningCore
             Dim targetIndex = If(ann.TargetHole Is Nothing, 0, ann.TargetHole.CircleIndex)
             Log("[DIMPATTERN][NOTE][TARGET] circleIdx=" & targetIndex.ToString(CultureInfo.InvariantCulture))
             Try
-                Dim tb As Object = Nothing
-                Try : tb = sheet.TextBoxes.Add(ann.PlacementSheetX, ann.PlacementSheetY, ann.Text) : Catch : End Try
-                If tb Is Nothing Then tb = CallByName(sheet.TextBoxes, "Add", CallType.Method, ann.PlacementSheetX, ann.PlacementSheetY, 0.0R, ann.Text)
-                If tb IsNot Nothing Then
-                    Try : CallByName(tb, "Text", CallType.Let, ann.Text) : Catch : End Try
-                    Try : CallByName(tb, "TextString", CallType.Let, ann.Text) : Catch : End Try
-                    Try : CallByName(tb, "Color", CallType.Let, PreferredPatternDimensionColor) : Catch : End Try
-                    Log("[DIMPATTERN][NOTE][OK] method=Sheet.TextBoxes.Add reason=avoid_balloon_terminator_coordinate_jump")
+                If TryCreateSheetTextBox(sheet, ann.PlacementSheetX, ann.PlacementSheetY, ann.Text) Then
+                    Log("[DIMPATTERN][NOTE][OK] method=Sheet.TextBoxes.Add reason=three_arg_add_then_text")
                     Return True
-                Else
-                    Log("[DIMPATTERN][NOTE][FAIL] message=TextBoxes.Add returned Nothing")
                 End If
+
+                Dim holeObj = If(ann.TargetHole Is Nothing OrElse ann.TargetHole.SourceCircle Is Nothing,
+                                 Nothing,
+                                 ann.TargetHole.SourceCircle.SourceCircleObject)
+                If holeObj IsNot Nothing Then
+                    Try
+                        Dim balloon = CallByName(sheet.Balloons, "AddByTerminator", CallType.Method, holeObj, ann.PlacementSheetX, ann.PlacementSheetY, 0.0R, True)
+                        If balloon IsNot Nothing Then
+                            Try : CallByName(balloon, "BalloonText", CallType.Let, ann.Text) : Catch : End Try
+                            Try : CallByName(balloon, "BalloonDisplayedText", CallType.Let, ann.Text) : Catch : End Try
+                            Try : CallByName(balloon, "Color", CallType.Let, PreferredPatternDimensionColor) : Catch : End Try
+                            Log("[DIMPATTERN][NOTE][OK] method=Sheet.Balloons.AddByTerminator")
+                            Return True
+                        End If
+                    Catch balloonEx As Exception
+                        Log("[DIMPATTERN][NOTE][BALLOON_FAIL] message=" & OneLine(balloonEx.Message))
+                    End Try
+                End If
+                Log("[DIMPATTERN][NOTE][FAIL] message=TextBoxes.Add returned Nothing")
             Catch textEx As Exception
                 Log("[DIMPATTERN][NOTE][FAIL] message=" & OneLine(textEx.Message))
             End Try
             Return False
+        End Function
+
+        Private Function TryCreateSheetTextBox(sheet As Sheet, x As Double, y As Double, text As String) As Boolean
+            If sheet Is Nothing OrElse String.IsNullOrWhiteSpace(text) Then Return False
+            Dim tb As Object = Nothing
+            Try
+                tb = sheet.TextBoxes.Add(x, y, 0.0R)
+            Catch
+            End Try
+            If tb Is Nothing Then
+                Try
+                    tb = CallByName(sheet.TextBoxes, "Add", CallType.Method, x, y, 0.0R)
+                Catch
+                End Try
+            End If
+            If tb Is Nothing Then
+                Try
+                    tb = CallByName(sheet.TextBoxes, "AddByTwoPoints", CallType.Method, x, y, x + 0.04R, y - 0.012R)
+                Catch
+                End Try
+            End If
+            If tb Is Nothing Then Return False
+            Try : CallByName(tb, "Text", CallType.Let, text) : Catch : End Try
+            Try : CallByName(tb, "TextString", CallType.Let, text) : Catch : End Try
+            Try : CallByName(tb, "Color", CallType.Let, PreferredPatternDimensionColor) : Catch : End Try
+            Return True
         End Function
 
         Private Sub RunIntersectionDimensioningLab(draftDoc As DraftDocument,
@@ -4430,9 +4446,6 @@ Namespace DimensioningCore
                                                    plan As HolePatternDimensionPlan,
                                                    result As DimPatternResult)
             Log("[DIMLAB][INTERSECTION][ENTER]")
-            Log("[DIMLAB][INTERSECTION][SDK_DOC_FOUND] method=AddDistanceIntersectionToIntersection sdk=SolidEdgeFrameworkSupport~Dimensions~AddDistanceIntersectionToIntersection.html")
-            Log("[DIMLAB][INTERSECTION][SDK_DOC_FOUND] method=AddDistanceIntersectionToObject sdk=SolidEdgeFrameworkSupport~Dimensions~AddDistanceIntersectionToObject.html")
-            Log("[DIMLAB][INTERSECTION][SDK_DOC_FOUND] method=AddDistanceObjectToIntersection sdk=SolidEdgeFrameworkSupport~Dimensions~AddDistanceObjectToIntersection.html")
 
             Dim okCount As Integer = 0
             Dim failedCount As Integer = 0
@@ -4559,7 +4572,7 @@ Namespace DimensioningCore
                 Dim lastDiff As Double = Double.NaN
                 Dim attempt As New DistanceCoordinateAttempt With {.Name = "raw", .X1 = pd.FromRawX, .Y1 = pd.FromRawY, .X2 = pd.ToRawX, .Y2 = pd.ToRawY}
                 Log("[DIMPATTERN][CREATE][SELECT] name=" & pd.Name &
-                    " method=AddDistanceBetweenObjects space=raw kp1=False kp2=False reason=probe_validated")
+                    " method=AddDistanceBetweenObjects space=raw kp1=False kp2=False")
                 Log("[DIMPATTERN][CREATE][COORD] name=" & pd.Name &
                     " space=" & attempt.Name &
                     " from=(" & Fmt(attempt.X1) & ";" & Fmt(attempt.Y1) & ")" &
@@ -5587,8 +5600,6 @@ Namespace DimensioningCore
         Private Function CreatedDimensionRangeSafe(dimObj As Dimension, viewInfo As DVGeom2ViewInfo, name As String, Optional expected As Double = Double.NaN, Optional orientation As String = "", Optional requireSheetRange As Boolean = False) As Boolean
             If dimObj Is Nothing OrElse viewInfo Is Nothing Then Return False
             Try
-                Log("[DIMPATTERN][DIM_RANGE_SDK_DOC_FOUND] method=Dimension.Range signature=Range(ByRef XMinimum,YMinimum,XMaximum,YMaximum) sdk=SolidEdgeFrameworkSupport~Dimension~Range.html")
-                Log("[DIMPATTERN][DIM_RANGE_COORD_SYSTEM] name=" & name & " coord=sheet_or_active_2d_space reason=compared_to_sheet_drawingview_range")
                 Dim x1 As Double = 0.0R
                 Dim y1 As Double = 0.0R
                 Dim x2 As Double = 0.0R
@@ -5642,7 +5653,6 @@ Namespace DimensioningCore
                     " shapeSafe=" & shapeSafe.ToString() &
                     " requireSheetRange=" & requireSheetRange.ToString() &
                     " ok=" & ok.ToString())
-                Log("[DIMPATTERN][DIM_RANGE_AFTER_UPDATE] name=" & name & " updateCalled=False reason=range_read_after_creation_and_track_adjust")
                 If Not ok Then Log("[DIMPATTERN][CREATE][REJECT] name=" & name & " reason=created_dimension_range_not_near_view")
                 Return ok
             Catch ex As Exception
@@ -5947,10 +5957,9 @@ Namespace DimensioningCore
                 If sheet Is Nothing Then Throw New InvalidOperationException("SheetObject missing")
                 Dim x = pattern.TopRow(0).SheetCenterX - 0.045R
                 Dim y = pattern.TopRow(0).SheetCenterY + 0.035R
-                Dim tb As Object = Nothing
-                Try : tb = sheet.TextBoxes.Add(x, y, pattern.NoteText) : Catch : End Try
-                If tb Is Nothing Then tb = CallByName(sheet.TextBoxes, "Add", CallType.Method, x, y, 0.0R, pattern.NoteText)
-                If tb Is Nothing Then Throw New InvalidOperationException("TextBoxes.Add returned Nothing")
+                If Not TryCreateSheetTextBox(sheet, x, y, pattern.NoteText) Then
+                    Throw New InvalidOperationException("TextBoxes.Add returned Nothing")
+                End If
                 Return True
             Catch ex As Exception
                 Log("[DIMPATTERN][NOTE][FAIL] method=Sheet.TextBoxes.Add message=" & OneLine(ex.Message))
@@ -6027,8 +6036,6 @@ Namespace DimensioningCore
 
         Private Sub ApplyTrackDistance(dimObj As Dimension, preferredTrack As Double)
             If dimObj Is Nothing Then Return
-            Log("[DIMPATTERN][DIM_TRACK_SDK_DOC_FOUND] property=Dimension.TrackDistance type=Double sdk=SolidEdgeFrameworkSupport~Dimension~TrackDistance.html")
-            Log("[DIMPATTERN][DIM_TRACK_APPLY_MODE] mode=set_trackdistance_direct value=" & Fmt(preferredTrack))
             Try
                 dimObj.TrackDistance = preferredTrack
             Catch ex As Exception
@@ -6077,16 +6084,6 @@ Namespace DimensioningCore
             Dim targetLine = If(String.Equals(targetLane.Orientation, "H", StringComparison.OrdinalIgnoreCase), targetLane.TargetY, targetLane.TargetX)
             selected.TargetLineCoordinate = targetLine
 
-            Log("[DIMPATTERN][SAFE_AREA] usefulFrame=(" & Fmt(targetLane.UsefulFrame.MinX) & ";" & Fmt(targetLane.UsefulFrame.MinY) & ")-(" & Fmt(targetLane.UsefulFrame.MaxX) & ";" & Fmt(targetLane.UsefulFrame.MaxY) & ") source=sheet_template_conservative")
-            Log("[DIMPATTERN][FORBIDDEN_AREA] type=viewBody box=(" & Fmt(bodyBox.MinX) & ";" & Fmt(bodyBox.MinY) & ")-(" & Fmt(bodyBox.MaxX) & ";" & Fmt(bodyBox.MaxY) & ")")
-            If targetLane.ReservedZones.Count = 0 Then
-                Log("[DIMPATTERN][FORBIDDEN_AREA] type=reservedZone name=(none) reason=no_template_reserved_zone_model_available")
-            Else
-                For Each zone In targetLane.ReservedZones
-                    Log("[DIMPATTERN][FORBIDDEN_AREA] type=reservedZone name=" & If(String.IsNullOrWhiteSpace(zone.Name), "(unnamed)", zone.Name) &
-                        " box=(" & Fmt(zone.MinX) & ";" & Fmt(zone.MinY) & ")-(" & Fmt(zone.MaxX) & ";" & Fmt(zone.MaxY) & ")")
-                Next
-            End If
             Log("[DIMPATTERN][LANE_POLICY] name=" & pd.Name &
                 " type=" & pd.DimType &
                 " orientation=" & targetLane.Orientation &
@@ -6119,11 +6116,9 @@ Namespace DimensioningCore
             Dim candidates = BuildTargetTrackCandidates(pd, targetLane, preferredTrack)
             Dim bestAny As DimensionLanePlacementResult = Nothing
             Dim bestOk As DimensionLanePlacementResult = Nothing
+            Dim bestValueOutside As DimensionLanePlacementResult = Nothing
 
             For Each tr In candidates
-                Log("[DIMPATTERN][LANE_TRACK_CANDIDATE] name=" & pd.Name &
-                    " track=" & Fmt(tr) &
-                    " target=" & Fmt(targetLine))
                 ApplyTrackDistance(dimObj, tr)
 
                 Dim rx1 As Double = 0.0R, ry1 As Double = 0.0R, rx2 As Double = 0.0R, ry2 As Double = 0.0R
@@ -6137,7 +6132,7 @@ Namespace DimensioningCore
                 Dim rangeBox = MakeSheetBox(rx1, ry1, rx2, ry2)
                 Dim outsideBody = DimensionRangeOutsideBodyForLane(targetLane, bodyBox, rangeBox)
                 Dim insideFrame = BoxInside(rangeBox, targetLane.UsefulFrame)
-                Dim reservedClear = ReservedZonesClear(rangeBox, targetLane.ReservedZones, pd.Name)
+                Dim reservedClear = ReservedZonesClear(rangeBox, targetLane.ReservedZones)
                 Dim visualSafe = CreatedDimensionVisualSafe(dimObj, viewInfo, pd)
                 Dim actualLine = RangeLineCoordinateForLane(targetLane, rangeBox)
                 Dim targetError = Math.Abs(actualLine - targetLine)
@@ -6165,26 +6160,14 @@ Namespace DimensioningCore
                     .RejectReason = If(outsideBody AndAlso insideFrame AndAlso reservedClear AndAlso visualSafe AndAlso valueOk AndAlso targetOk, "", reason)
                 }
 
-                Log("[DIMPATTERN][LANE_TRACK_RESULT] name=" & pd.Name &
-                    " track=" & Fmt(tr) &
-                    " range=(" & Fmt(rangeBox.MinX) & ";" & Fmt(rangeBox.MinY) & ")-(" & Fmt(rangeBox.MaxX) & ";" & Fmt(rangeBox.MaxY) & ")" &
-                    " value=" & Fmt(value) &
-                    " expected=" & Fmt(pd.ExpectedValueRaw) &
-                    " diff=" & Fmt(diff) &
-                    " outsideBody=" & outsideBody.ToString() &
-                    " insideFrame=" & insideFrame.ToString() &
-                    " reservedClear=" & reservedClear.ToString() &
-                    " visualSafe=" & visualSafe.ToString() &
-                    " valueOk=" & valueOk.ToString() &
-                    " targetError=" & Fmt(targetError))
-
                 If bestAny Is Nothing OrElse candidate.TargetError < bestAny.TargetError Then bestAny = candidate
+                If valueOk AndAlso outsideBody AndAlso insideFrame AndAlso reservedClear AndAlso visualSafe Then
+                    If bestValueOutside Is Nothing OrElse candidate.TargetError < bestValueOutside.TargetError Then
+                        bestValueOutside = candidate
+                    End If
+                End If
                 If candidate.Success Then
                     If bestOk Is Nothing OrElse candidate.TargetError < bestOk.TargetError Then bestOk = candidate
-                Else
-                    Log("[DIMPATTERN][LANE_TRACK_REJECT] name=" & pd.Name &
-                        " track=" & Fmt(tr) &
-                        " reason=" & candidate.Reason)
                 End If
             Next
 
@@ -6213,6 +6196,34 @@ Namespace DimensioningCore
                 If IsActiveFlatPatternRun() Then Log("[DIMPATTERN][FLAT_LANE_FINAL] name=" & pd.Name &
                                                      " ok=True" &
                                                      " appliedTrack=" & Fmt(bestOk.AppliedTrackDistance))
+                Return True
+            End If
+
+            If bestValueOutside IsNot Nothing Then
+                ApplyTrackDistance(dimObj, bestValueOutside.AppliedTrackDistance)
+                selected = bestValueOutside
+                If String.Equals(targetLane.Orientation, "H", StringComparison.OrdinalIgnoreCase) Then
+                    pd.PlacementSheetY = targetLane.TargetY
+                ElseIf String.Equals(targetLane.Orientation, "V", StringComparison.OrdinalIgnoreCase) Then
+                    pd.PlacementSheetX = targetLane.TargetX
+                End If
+                Log("[DIMPATTERN][LANE_TRACK_SELECTED] name=" & pd.Name &
+                    " track=" & Fmt(bestValueOutside.AppliedTrackDistance) &
+                    " targetError=" & Fmt(bestValueOutside.TargetError) &
+                    " reason=value_ok_outside_body_target_error_relaxed")
+                Log("[DIMPATTERN][LANE_FINAL] name=" & pd.Name &
+                    " appliedTrack=" & Fmt(bestValueOutside.AppliedTrackDistance) &
+                    " range=(" & Fmt(bestValueOutside.RangeBox.MinX) & ";" & Fmt(bestValueOutside.RangeBox.MinY) & ")-(" & Fmt(bestValueOutside.RangeBox.MaxX) & ";" & Fmt(bestValueOutside.RangeBox.MaxY) & ")" &
+                    " outsideBody=" & bestValueOutside.OutsideBody.ToString() &
+                    " insideUsefulFrame=" & bestValueOutside.InsideUsefulFrame.ToString() &
+                    " reservedZonesClear=" & bestValueOutside.ReservedZonesClear.ToString() &
+                    " visualSafe=" & bestValueOutside.VisualSafe.ToString() &
+                    " valueOk=" & bestValueOutside.ValueOk.ToString() &
+                    " targetError=" & Fmt(bestValueOutside.TargetError) &
+                    " ok=True")
+                If IsActiveFlatPatternRun() Then Log("[DIMPATTERN][FLAT_LANE_FINAL] name=" & pd.Name &
+                                                     " ok=True" &
+                                                     " appliedTrack=" & Fmt(bestValueOutside.AppliedTrackDistance))
                 Return True
             End If
 
@@ -6462,9 +6473,6 @@ Namespace DimensioningCore
             End If
             AddTrackCandidate(values, preferredTrack)
             AddTrackCandidate(values, -preferredTrack)
-            Log("[DIMPATTERN][LANE_TRACK_CANDIDATES_TRIMMED] name=" & pd.Name &
-                " count=" & values.Count.ToString(CultureInfo.InvariantCulture) &
-                " policy=target_sign_preferred_sign")
             Return values
         End Function
 
@@ -6507,13 +6515,10 @@ Namespace DimensioningCore
                    inner.MinY >= outer.MinY - tol AndAlso inner.MaxY <= outer.MaxY + tol
         End Function
 
-        Private Function ReservedZonesClear(rangeBox As SheetBox, reservedZones As IList(Of SheetBox), dimName As String) As Boolean
+        Private Function ReservedZonesClear(rangeBox As SheetBox, reservedZones As IList(Of SheetBox)) As Boolean
             If reservedZones Is Nothing OrElse reservedZones.Count = 0 Then Return True
             For Each z In reservedZones
                 Dim intersects = BoxesOverlap(rangeBox, z)
-                Log("[DIMPATTERN][RANGE_INTERSECTION_CHECK] name=" & dimName &
-                    " zone=" & If(String.IsNullOrWhiteSpace(z.Name), "(unnamed)", z.Name) &
-                    " intersects=" & intersects.ToString())
                 If intersects Then Return False
             Next
             Return True
@@ -6540,7 +6545,7 @@ Namespace DimensioningCore
 
         Private Function TargetErrorAcceptable(targetLane As DimensionTargetLane, targetError As Double) As Boolean
             If targetLane Is Nothing OrElse Double.IsNaN(targetError) Then Return False
-            Dim tol = Math.Max(0.004R, targetLane.LaneSpacing * 0.65R)
+            Dim tol = Math.Max(0.012R, targetLane.LaneSpacing * 0.85R)
             Return targetError <= tol
         End Function
 

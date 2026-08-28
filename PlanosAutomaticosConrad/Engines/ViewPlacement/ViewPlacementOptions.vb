@@ -5,13 +5,13 @@ Public Class ViewPlacementOptions
     Public Property MainTemplateDftPath As String
     Public Property CleanTemplateDftPath As String
     Public Property PreferredSheetSize As String
-    Public Property OpenSolidEdgeVisible As Boolean
+    Public Property OpenSolidEdgeVisible As Boolean = True
     Public Property CreateIsometricView As Boolean
     Public Property CreateFlatPatternView As Boolean
     Public Property ContinueWithoutFlatPattern As Boolean = True
     Public Property CreateMissingFlatPattern As Boolean = False
     Public Property SaveDraft As Boolean
-    Public Property KeepDraftOpen As Boolean
+    Public Property KeepDraftOpen As Boolean = True
     Public Property UseStandardScales As Boolean
     Public Property MinimumVisualAreaRatio As Double = 0.1
     Public Property MainViewsScaleStepOffset As Integer = 0

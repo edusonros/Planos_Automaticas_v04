@@ -124,6 +124,7 @@ Public NotInheritable Class DimensionPlacementService
             Next
         End If
 
+        logger?.Warn("[ADBO][CREATE][FAIL] candidate=" & candidateLabel & " all routes exhausted (Nothing returned, no exception)")
         Return False
     End Function
 

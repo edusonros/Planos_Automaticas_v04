@@ -10,11 +10,11 @@ Namespace Phase1Dimensioning
   ''' Restaurar codigo: git checkout checkpoint/phase1-cotas-2026-06-26
   ''' </summary>
   Public NotInheritable Class Phase1DevelopmentCheckpoint
-    Public Const Tag As String = "checkpoint/phase1-cotas-2026-06-26"
-    Public Const DateLabel As String = "2026-06-26"
+    Public Const Tag As String = "phase1-matrix-2026-06-29-bbox-totals"
+    Public Const DateLabel As String = "2026-06-29"
 
     Public Const Summary As String =
-      "Fase 1 coloca cotas masivamente; retrabajo manual de posicion OK. Pendiente: metadatos PART LIST + cajetin."
+      "Fase 1 generica: cara vs canto, principal por bbox+agujeros, fallback bbox envelope en caras curvas."
 
     ''' <summary>Acotacion Fase 1 considerada util como base de retrabajo.</summary>
     Public Const DimensionsStable As Boolean = True

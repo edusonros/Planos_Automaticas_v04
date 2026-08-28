@@ -18,47 +18,19 @@ Public Class SolidEdgeSession
 
     Public Function Connect(visible As Boolean) As Boolean
         _logger.Log("[SE][CONNECT][TRY]")
+        visible = SolidEdgeUiPolicy.ResolveAutomationVisible(visible)
 
         Try
-            Dim app As Object = Nothing
-
-            Try
-                app = Marshal.GetActiveObject("SolidEdge.Application")
-                _logger.Log("[SE][CONNECT][ACTIVE_OBJECT_OK]")
-            Catch
-                app = Nothing
-            End Try
-
+            Dim createdByUs As Boolean = False
+            Dim app As Object = SolidEdgeConnectionHelper.TryAcquireApplicationOnCurrentThread(visible, _logger, createdByUs)
             If app Is Nothing Then
-                Dim solidEdgeType As Type = Type.GetTypeFromProgID("SolidEdge.Application")
-                If solidEdgeType Is Nothing Then
-                    Throw New InvalidOperationException("No se encontro el ProgID SolidEdge.Application.")
-                End If
-
-                app = Activator.CreateInstance(solidEdgeType)
-                _logger.Log("[SE][CONNECT][CREATE_OBJECT_OK]")
+                IsConnected = False
+                ApplicationObject = Nothing
+                Return False
             End If
 
             ApplicationObject = app
-            IsConnected = ApplicationObject IsNot Nothing
-
-            If Not IsConnected Then
-                Throw New InvalidOperationException("No se pudo obtener una referencia de aplicacion Solid Edge.")
-            End If
-
-            Try
-                CallByName(ApplicationObject, "Visible", CallType.Let, visible)
-                _logger.Log("[SE][CONNECT][VISIBLE] " & visible.ToString())
-            Catch exVisible As Exception
-                _logger.Warn("[SE][CONNECT][VISIBLE] " & exVisible.Message)
-            End Try
-
-            Try
-                CallByName(ApplicationObject, "DisplayAlerts", CallType.Let, False)
-                _logger.Log("[SE][CONNECT][DISPLAY_ALERTS_OFF]")
-            Catch exAlerts As Exception
-                _logger.Warn("[SE][CONNECT][DISPLAY_ALERTS_OFF] " & exAlerts.Message)
-            End Try
+            IsConnected = True
 
             Try
                 ApplicationVersion = Convert.ToString(CallByName(ApplicationObject, "Version", CallType.Get))

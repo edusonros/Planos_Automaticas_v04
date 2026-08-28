@@ -65,7 +65,10 @@ Public NotInheritable Class MetadataPreferences
         End Try
     End Function
 
-    Public Shared Sub CopyFromInput(target As MetadataMemorySnapshot, data As DrawingMetadataInput, Optional dftPath As String = Nothing)
+    Public Shared Sub CopyFromInput(target As MetadataMemorySnapshot,
+                                    data As DrawingMetadataInput,
+                                    Optional dftPath As String = Nothing,
+                                    Optional includePartList As Boolean = True)
         If target Is Nothing OrElse data Is Nothing Then Return
         If Not String.IsNullOrWhiteSpace(dftPath) Then target.LastDftPath = dftPath.Trim()
         target.Cliente = If(data.Cliente, String.Empty).Trim()
@@ -78,6 +81,8 @@ Public NotInheritable Class MetadataPreferences
         If data.Fecha <> Date.MinValue Then
             target.FechaIso = data.Fecha.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
         End If
+        If Not includePartList Then Return
+
         target.Numero = If(data.Numero, String.Empty).Trim()
         target.Cantidad = If(data.Cantidad, String.Empty).Trim()
         target.NombreArchivo = If(data.NombreArchivo, String.Empty).Trim()

@@ -144,6 +144,7 @@ Namespace SdkMethodTests
         Public Property SheetBBoxMaxX As Double = Double.NaN
         Public Property SheetBBoxMaxY As Double = Double.NaN
         Public Property ConversionStatus As String
+        Public Property PrincipalSelectionNote As String
     End Class
 
     Public Class SdkIntersectionCornerCandidate

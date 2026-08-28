@@ -43,6 +43,6 @@ Public NotInheritable Class LaboratoryOutputPathService
 
     Public Shared Function CopySourceDftToNumberedPath(sourcePath As String, ByRef sequence As Integer) As String
         sequence = 0
-        Return MasterOutputPathService.CopySourceToSession(sourcePath)
+        Return FileBackupBeforeModifyService.PrepareFileForModification(sourcePath)
     End Function
 End Class

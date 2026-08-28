@@ -2,6 +2,7 @@ Option Strict Off
 
 Imports System
 Imports System.Collections.Generic
+Imports PlanosAutomaticosConrad.DimensioningCommon
 
 Namespace Phase1Dimensioning
 
@@ -64,6 +65,8 @@ Namespace Phase1Dimensioning
         Public Property ViewsScanned As Integer
         Public Property ViewsExcluded As Integer
         Public Property PrincipalViewName As String
+        Public Property PrincipalSelectionNote As String
+        Public Property ViewAuditLines As New List(Of String)()
         Public Property DimensionsSkipped As Integer
         Public Property DimensionsAccepted As Integer
         Public Property DimensionsRejected As Integer
@@ -71,6 +74,8 @@ Namespace Phase1Dimensioning
         Public Property ComErrors As Integer
         Public Property ReportPath As String
         Public Property DimensionAuditReportPath As String
+        Public Property ComparableRunResult As DimensioningRunResult
+        Public Property ComparableMetricsReportPath As String
         Public Property Attempts As New List(Of Phase1DimensionAttempt)()
         Public Property Messages As New List(Of String)()
     End Class

@@ -120,10 +120,12 @@ Public NotInheritable Class MasterOutputPathService
     End Try
   End Function
 
+  ''' <summary>
+  ''' Respaldar el archivo junto al original y devolver la misma ruta para modificar in situ.
+  ''' La carpeta de sesión queda reservada para logs y archivos nuevos generados.
+  ''' </summary>
   Public Shared Function ResolveWorkingCopy(sourcePath As String) As String
-    If String.IsNullOrWhiteSpace(sourcePath) OrElse Not File.Exists(sourcePath) Then Return sourcePath
-    If IsInsideCurrentSession(sourcePath) Then Return sourcePath
-    Return CopySourceToSession(sourcePath)
+    Return FileBackupBeforeModifyService.PrepareFileForModification(sourcePath)
   End Function
 
     Private Shared Function SanitizeLabel(value As String) As String

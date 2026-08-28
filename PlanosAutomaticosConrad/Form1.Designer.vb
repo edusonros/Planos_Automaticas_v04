@@ -283,8 +283,7 @@ Partial Class Form1
         '
         'btnRunDimPatternRecommended
         '
-        Me.btnRunDimPatternRecommended.Anchor = CType(((System.Windows.Forms.AnchorStyles.Top Or System.Windows.Forms.AnchorStyles.Left) _
-            Or System.Windows.Forms.AnchorStyles.Right), System.Windows.Forms.AnchorStyles)
+        Me.btnRunDimPatternRecommended.Anchor = CType((System.Windows.Forms.AnchorStyles.Top Or System.Windows.Forms.AnchorStyles.Left), System.Windows.Forms.AnchorStyles)
         Me.btnRunDimPatternRecommended.Location = New System.Drawing.Point(12, 39)
         Me.btnRunDimPatternRecommended.Name = "btnRunDimPatternRecommended"
         Me.btnRunDimPatternRecommended.Size = New System.Drawing.Size(828, 30)

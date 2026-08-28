@@ -108,9 +108,12 @@ Namespace SdkMethodTests
             _viewPlacementStacks.Clear()
             Directory.CreateDirectory(suite.OutputFolder)
             docResult.SequenceNumber = 0
-            docResult.DftCopy = MasterOutputPathService.CopySourceToSession(sourcePath)
-            docResult.CopyCreated = True
-            _logger.Log("[SDKTEST][DFT_COPY] path=" & docResult.DftCopy)
+            Dim backupPath As String = FileBackupBeforeModifyService.CreateBackupBeforeModify(
+                sourcePath,
+                Sub(message) _logger.Log(message))
+            docResult.DftCopy = sourcePath
+            docResult.CopyCreated = Not String.IsNullOrWhiteSpace(backupPath)
+            _logger.Log("[SDKTEST][DFT_WORK] path=" & docResult.DftCopy)
 
             Dim draftDoc As DraftDocument = Nothing
             Dim sheet As Sheet = Nothing

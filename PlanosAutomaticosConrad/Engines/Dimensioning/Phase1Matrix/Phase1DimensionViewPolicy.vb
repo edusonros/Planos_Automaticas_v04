@@ -31,6 +31,11 @@ Namespace Phase1Dimensioning
     ''' <summary>Espesor maximo (m) para considerar vista canto/edge frente a cara principal.</summary>
     Public Const CantoMaxMinSpanMeters As Double = 0.10R
     Public Const CantoMaxAreaFraction As Double = 0.25R
+    ''' <summary>Minimo span (m) en ambos ejes para considerar vista cara (no canto).</summary>
+    Public Const MinFaceSpanMeters As Double = 0.015R
+    Public Const MinFaceAspectRatio As Double = 0.12R
+    ''' <summary>Espesor maximo (m) del lado fino en vista canto chapa.</summary>
+    Public Const MaxSheetEdgeMinSpanMeters As Double = 0.015R
 
     Private Sub New()
     End Sub
@@ -61,7 +66,10 @@ Namespace Phase1Dimensioning
       ApplyDesignatedFlatViews(contexts)
 
       Dim principal = SelectPrincipalView(contexts)
-      If principal IsNot Nothing Then principal.IsPrincipal = True
+      If principal IsNot Nothing Then
+        principal.IsPrincipal = True
+        principal.View.PrincipalSelectionNote = DescribePrincipalSelection(principal, contexts)
+      End If
 
       If Not contexts.Any(Function(c) c IsNot Nothing AndAlso c.IsFlatView) Then
         MarkFlatPatternViews(contexts, principal)
@@ -90,6 +98,26 @@ Namespace Phase1Dimensioning
       End If
 
       Return contexts
+    End Function
+
+    Public Shared Function BuildViewAuditLines(contexts As IList(Of Phase1ViewContext)) As List(Of String)
+      Dim lines As New List(Of String)()
+      If contexts Is Nothing Then Return lines
+      For Each ctx In contexts
+        If ctx Is Nothing OrElse ctx.View Is Nothing Then Continue For
+        Dim face = IsFaceLikeSpan(ctx.HorizontalSpan, ctx.VerticalSpan)
+        Dim edge = IsSheetMetalEdgeSpan(ctx.HorizontalSpan, ctx.VerticalSpan)
+        lines.Add("[PHASE1][VIEW] name=" & ctx.View.ViewName &
+                  " iso=" & ctx.View.IsIsometric.ToString() &
+                  " principal=" & ctx.IsPrincipal.ToString() &
+                  " flat=" & ctx.IsFlatView.ToString() &
+                  " face=" & face.ToString() &
+                  " edge=" & edge.ToString() &
+                  " h=" & FmtSpan(ctx.HorizontalSpan) &
+                  " v=" & FmtSpan(ctx.VerticalSpan) &
+                  " circles=" & ctx.View.Circles.ToString(CultureInfo.InvariantCulture))
+      Next
+      Return lines
     End Function
 
     Public Shared Function TryGetContext(contexts As IList(Of Phase1ViewContext), view As SdkDimensionViewInfo) As Phase1ViewContext
@@ -214,6 +242,9 @@ Namespace Phase1Dimensioning
       If Not Double.IsNaN(v) AndAlso Not Double.IsNaN(flatV) AndAlso
          Phase1DimensionValueHelper.ValuesCloseModel(v, flatV) AndAlso
          Not Double.IsNaN(h) AndAlso Not Double.IsNaN(flatH) AndAlso h < flatH * thinRatio Then Return True
+      If Not Double.IsNaN(h) AndAlso Not Double.IsNaN(flatH) AndAlso
+         h < flatH * thinRatio AndAlso
+         Not Double.IsNaN(v) AndAlso v > h * 2.5R Then Return True
       Return False
     End Function
 
@@ -234,26 +265,78 @@ Namespace Phase1Dimensioning
                                                   c.View IsNot Nothing AndAlso
                                                   c.View.IsDimensionable AndAlso
                                                   Not c.View.IsIsometric AndAlso
-                                                  Not c.IsFlatView AndAlso
-                                                  Not c.IsAuxiliary).ToList()
+                                                  Not c.IsFlatView).ToList()
       If candidates.Count = 0 Then Return Nothing
 
       Dim maxArea = candidates.Where(Function(c) Not Double.IsNaN(c.RawArea)).
         Select(Function(c) c.RawArea).DefaultIfEmpty(0.0R).Max()
 
-      Dim selected = candidates.OrderByDescending(Function(c) PrincipalScore(c, maxArea)).
-        ThenBy(Function(c) c.View.ViewIndex).First()
-
-      ' Si la vista elegida no tiene reparato visible, priorizar otra con agujeros.
-      If selected.View.Circles < 2 Then
-        Dim withHoles = candidates.Where(Function(c) c.View.Circles >= 2 AndAlso Not c.IsEdgeLike).ToList()
-        If withHoles.Count > 0 Then
-          selected = withHoles.OrderByDescending(Function(c) PrincipalScore(c, maxArea)).
-            ThenBy(Function(c) c.View.ViewIndex).First()
-        End If
+      Dim faceCandidates = candidates.Where(
+          Function(c) IsFaceLikeSpan(c.HorizontalSpan, c.VerticalSpan)).ToList()
+      If faceCandidates.Count > 0 Then
+        Return faceCandidates.OrderByDescending(Function(c) PrincipalScore(c, maxArea)).
+          ThenBy(Function(c) c.View.ViewIndex).First()
       End If
 
-      Return selected
+      Dim nonEdgeCandidates = candidates.Where(
+          Function(c) Not IsSheetMetalEdgeSpan(c.HorizontalSpan, c.VerticalSpan)).ToList()
+      If nonEdgeCandidates.Count > 0 Then
+        Return nonEdgeCandidates.OrderByDescending(Function(c) PrincipalScore(c, maxArea)).
+          ThenBy(Function(c) c.View.ViewIndex).First()
+      End If
+
+      Dim withHoles = candidates.Where(Function(c) c.View.Circles >= 2).ToList()
+      If withHoles.Count > 0 Then
+        Return withHoles.OrderByDescending(Function(c) c.View.Circles).
+          ThenByDescending(Function(c) Math.Max(c.HorizontalSpan, c.VerticalSpan)).
+          ThenBy(Function(c) c.View.ViewIndex).First()
+      End If
+
+      Return candidates.OrderByDescending(Function(c) Math.Max(c.HorizontalSpan, c.VerticalSpan)).
+        ThenByDescending(Function(c) c.RawArea).
+        ThenBy(Function(c) c.View.ViewIndex).First()
+    End Function
+
+    Public Shared Function DescribePrincipalSelection(principal As Phase1ViewContext,
+                                                      contexts As IList(Of Phase1ViewContext)) As String
+      If principal Is Nothing OrElse principal.View Is Nothing Then Return ""
+      Dim role = If(IsFaceLikeSpan(principal.HorizontalSpan, principal.VerticalSpan), "cara",
+                If(IsSheetMetalEdgeSpan(principal.HorizontalSpan, principal.VerticalSpan), "canto", "ortografica"))
+      Return role & " h=" & FmtSpan(principal.HorizontalSpan) &
+             " v=" & FmtSpan(principal.VerticalSpan) &
+             " circles=" & principal.View.Circles.ToString(CultureInfo.InvariantCulture) &
+             " iso=" & principal.View.IsIsometric.ToString()
+    End Function
+
+    Public Shared Function ShouldTreatAsOrthographicFace(view As SdkDimensionViewInfo) As Boolean
+      If view Is Nothing Then Return False
+      Dim h = ComputeHorizontalSpan(view)
+      Dim v = ComputeVerticalSpan(view)
+      If view.Circles >= 2 AndAlso IsFaceLikeSpan(h, v) Then Return True
+      If view.Circles >= 4 AndAlso Not IsSheetMetalEdgeSpan(h, v) AndAlso
+         Not Double.IsNaN(h) AndAlso Not Double.IsNaN(v) AndAlso Math.Abs(h * v) > 0.01R Then Return True
+      Return False
+    End Function
+
+    Public Shared Function IsFaceLikeSpan(h As Double, v As Double) As Boolean
+      If Double.IsNaN(h) OrElse Double.IsNaN(v) Then Return False
+      Dim minSpan = Math.Min(Math.Abs(h), Math.Abs(v))
+      Dim maxSpan = Math.Max(Math.Abs(h), Math.Abs(v))
+      If minSpan < MinFaceSpanMeters OrElse maxSpan <= 0.000001R Then Return False
+      Return minSpan / maxSpan >= MinFaceAspectRatio
+    End Function
+
+    Public Shared Function IsSheetMetalEdgeSpan(h As Double, v As Double) As Boolean
+      If Double.IsNaN(h) OrElse Double.IsNaN(v) Then Return False
+      Dim minSpan = Math.Min(Math.Abs(h), Math.Abs(v))
+      Dim maxSpan = Math.Max(Math.Abs(h), Math.Abs(v))
+      If maxSpan <= 0.000001R Then Return False
+      Return minSpan <= MaxSheetEdgeMinSpanMeters AndAlso maxSpan / minSpan >= 2.5R
+    End Function
+
+    Private Shared Function FmtSpan(value As Double) As String
+      If Double.IsNaN(value) Then Return "NaN"
+      Return value.ToString("0.######", CultureInfo.InvariantCulture)
     End Function
 
     Private Shared Function PrincipalScore(ctx As Phase1ViewContext, maxArea As Double) As Double
@@ -266,15 +349,14 @@ Namespace Phase1Dimensioning
       End If
       If ctx.ClassifiedType = IntersectionViewType.MainView Then score += 300.0R
       If ctx.ClassifiedType = IntersectionViewType.OrthographicView Then score += 150.0R
-      If IsPlateLike(ctx.HorizontalSpan, ctx.VerticalSpan) Then score += 200.0R
+      If IsFaceLikeSpan(ctx.HorizontalSpan, ctx.VerticalSpan) Then score += 500.0R
+      If IsSheetMetalEdgeSpan(ctx.HorizontalSpan, ctx.VerticalSpan) Then score -= 500000.0R
       If Not Double.IsNaN(ctx.RawArea) AndAlso maxArea > 0.0R Then
         score += (ctx.RawArea / maxArea) * 800.0R
       End If
       If ctx.View.GeometryElementCount > 0 Then score += ctx.View.GeometryElementCount * 2.0R
       If IsCantoLike(ctx, maxArea) Then score -= 100000.0R
       If ctx.IsEdgeLike AndAlso ctx.View.Circles <= 0 Then score -= 25000.0R
-      ' Preferir vista plana desarrollada (menor V a igual H) frente a proyeccion auxiliar.
-      If Not Double.IsNaN(ctx.VerticalSpan) Then score -= ctx.VerticalSpan * 80.0R
       score -= ctx.InclinedLineRatio * 100.0R
       Return score
     End Function

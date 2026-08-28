@@ -253,7 +253,6 @@ Public NotInheritable Class DrawingViewGeometryExtractor
 
             Dim lineInfo As DrawingViewLineInfo = info.Lines(info.Lines.Count - 1)
             lineInfo.ReferencePoints.AddRange(ADBOReferencePointKit.BuildForLine(lineInfo))
-            ADBOReferencePointKit.LogPointKit(logger, info.ViewName, "LINE", lineInfo.Index.ToString(CultureInfo.InvariantCulture), lineInfo.ReferencePoints)
         Next
     End Sub
 
@@ -301,7 +300,6 @@ Public NotInheritable Class DrawingViewGeometryExtractor
 
             Dim circleInfo As DrawingViewCircleInfo = info.Circles(info.Circles.Count - 1)
             circleInfo.ReferencePoints.AddRange(ADBOReferencePointKit.BuildForCircle(circleInfo))
-            ADBOReferencePointKit.LogPointKit(logger, info.ViewName, "CIRCLE", circleInfo.Index.ToString(CultureInfo.InvariantCulture), circleInfo.ReferencePoints)
         Next
     End Sub
 
@@ -364,7 +362,6 @@ Public NotInheritable Class DrawingViewGeometryExtractor
 
             Dim arcInfo As DrawingViewArcInfo = info.Arcs(info.Arcs.Count - 1)
             arcInfo.ReferencePoints.AddRange(ADBOReferencePointKit.BuildForArc(arcInfo))
-            ADBOReferencePointKit.LogPointKit(logger, info.ViewName, "ARC", arcInfo.Index.ToString(CultureInfo.InvariantCulture), arcInfo.ReferencePoints)
         Next
     End Sub
 

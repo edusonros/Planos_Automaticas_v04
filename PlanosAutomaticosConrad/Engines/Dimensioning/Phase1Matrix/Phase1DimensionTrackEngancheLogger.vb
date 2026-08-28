@@ -38,6 +38,11 @@ Namespace Phase1Dimensioning
         attempt.AbsoluteTrackDistanceMeters = absTrackM
       End If
 
+      If Not String.Equals(stage, "ACCEPT", StringComparison.OrdinalIgnoreCase) AndAlso
+         Not String.Equals(stage, "REJECT", StringComparison.OrdinalIgnoreCase) Then
+        Return
+      End If
+
       logger?.Log("[PHASE1][TRACK_ENGANCHE][" & stage & "]" &
                   " view=" & If(attempt.ViewName, "?") &
                   " rule=" & If(attempt.RuleName, "") &
