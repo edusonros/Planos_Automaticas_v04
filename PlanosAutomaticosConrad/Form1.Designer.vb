@@ -387,12 +387,6 @@ Partial Class Form1
         '
         'tabConfiguration
         '
-        Me.tabConfiguration.Controls.Add(Me.btnRunDimCoreMultiWindow)
-        Me.tabConfiguration.Controls.Add(Me.btnRunDimCoreRecommended)
-        Me.tabConfiguration.Controls.Add(Me.btnRunDimensioningV2Recovered)
-        Me.tabConfiguration.Controls.Add(Me.btnRunAnchorPointLab)
-        Me.tabConfiguration.Controls.Add(Me.btnRunAdboProbe)
-        Me.tabConfiguration.Controls.Add(Me.btnRunDimensioningV2)
         Me.tabConfiguration.Controls.Add(Me.btnTestSolidEdgeConnection)
         Me.tabConfiguration.Controls.Add(Me.txtMinimumVisualAreaRatio)
         Me.tabConfiguration.Controls.Add(Me.lblMinimumVisualAreaRatio)
